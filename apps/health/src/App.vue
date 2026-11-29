@@ -1864,7 +1864,25 @@ function detailName(kind: HealthKind,record:any) {
     </aside>
     <div class="page-frame">
       <main class="content">
-        <div v-if="liveMode&&(scopeChecking||liveStatus==='error'||!selectedSpaceId)" class="health-entry-state"
+        <!-- Before scope verification, render only the public layout and empty
+             projections. Never expose cached records or search text here. -->
+        <section v-if="liveMode&&liveStatus!=='error'&&(scopeChecking||!selectedSpaceId)&&activeTab==='body'&&!selected&&bodyTab==='focus'" class="body-view" aria-busy="true">
+          <HealthPageHeader title="身体健康" subtitle="健康问题、指标、事件与资料"
+            :agent-enabled="false" refresh-enabled refresh-disabled>
+            <template #actions>
+              <button class="primary-button" type="button" disabled><Plus :size="17"/>{{ bodyCreateAction.label }}</button>
+            </template>
+          </HealthPageHeader>
+          <nav class="sub-navigation" aria-label="身体页面导航">
+            <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" disabled>{{ item.title }}</button>
+          </nav>
+          <div class="health-query-status" role="status">正在验证访问权限…</div>
+          <div class="body-overview">
+            <BodyOverview :concerns="[]" :bindings="[]" :attention-by-concern="{}"
+              :view="mapView" :selected-concern-id="null" loading locked/>
+          </div>
+        </section>
+        <div v-else-if="liveMode&&(scopeChecking||liveStatus==='error'||!selectedSpaceId)" class="health-entry-state"
           :role="liveStatus==='error'?'alert':'status'">
           <template v-if="liveStatus==='error'">
             <h2>健康档案暂时无法加载</h2>

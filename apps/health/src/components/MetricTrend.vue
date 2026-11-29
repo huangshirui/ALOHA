@@ -22,7 +22,8 @@ const plot=ref<HTMLElement|null>(null)
 const root=ref<HTMLElement|null>(null)
 const hit=ref<HTMLElement|null>(null)
 const compact=ref(false)
-const touchMode=ref(false)
+// Pointer events choose the interaction, never the layout.
+const touchSelection=ref(false)
 const marker=ref<{x:number;y:number}|null>(null)
 let touchPointer:number|null=null
 let touchOrigin:{x:number;y:number}|null=null
@@ -123,7 +124,7 @@ function stepPoint(delta:number){
  syncMarker()
 }
 function onMove(e:PointerEvent){
- if(e.pointerType==='mouse'){touchMode.value=false;selectAt(e)}
+ if(e.pointerType==='mouse'){touchSelection.value=false;selectAt(e)}
  else if(e.pointerId===touchPointer&&touchOrigin){
   const dx=Math.abs(e.clientX-touchOrigin.x),dy=Math.abs(e.clientY-touchOrigin.y)
   if(dx>=8&&dx>dy)selectAt(e)
@@ -131,11 +132,11 @@ function onMove(e:PointerEvent){
 }
 function onDown(e:PointerEvent){
  if(e.pointerType==='mouse'){
-  touchMode.value=false
+  touchSelection.value=false
   selectAt(e)
  }else{
   if(touchPointer!==null)return
-  touchMode.value=true
+  touchSelection.value=true
   touchPointer=e.pointerId
   touchOrigin={x:e.clientX,y:e.clientY}
   hit.value?.setPointerCapture(e.pointerId)
@@ -177,7 +178,6 @@ function onWheel(e:WheelEvent){
  chart.dispatchAction({type:'dataZoom',start:from,end:from+span})
 }
 onMounted(()=>{
- touchMode.value=window.matchMedia('(hover: none), (pointer: coarse)').matches
  document.addEventListener('pointerdown',outside)
 })
 async function mount(el:HTMLElement|null){
@@ -217,7 +217,7 @@ onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside);generat
 </script>
 
 <template>
- <section ref="root" class="metric-trend" :class="{'touch-mode':touchMode}" aria-label="观测趋势">
+ <section ref="root" class="metric-trend" aria-label="观测趋势">
   <template v-if="readings.length">
    <div class="metric-trend-legend">
     <span><i class="trend-dot"/>实际观测 · {{ readings.length }} 次</span>
@@ -252,6 +252,7 @@ onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside);generat
        <ArrowUp v-if="direction==='high'" :size="14" class="trend-warning" aria-label="高于参考范围"/>
        <ArrowDown v-if="direction==='low'" :size="14" class="trend-warning" aria-label="低于参考范围"/>
       </strong>
+      <button v-if="touchSelection" type="button" class="metric-trend-source metric-trend-tooltip-action" @click="emit('openObservation',active.id)">详情</button>
      </div>
     </template>
     <p v-if="loading" class="metric-trend-message" role="status">正在加载趋势图…</p>
@@ -290,8 +291,13 @@ onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside);generat
 .metric-trend-tooltip span{font-size:var(--health-type-caption);color:var(--health-muted)}
 .metric-trend-tooltip strong{display:flex;align-items:center;gap:.3rem;color:var(--health-ink);font-size:var(--health-type-body);white-space:nowrap}
 .metric-trend-readout{display:none;align-items:center;gap:.25rem;padding:.25rem .1rem;height:4.5rem;min-height:4.5rem;box-sizing:border-box}
-.touch-mode .metric-trend-readout{display:flex}
-.touch-mode .metric-trend-tooltip,.touch-mode .desktop-hint{display:none}
+/* A touch-capable computer with a mouse is still a hover layout.
+   Only device capabilities, not the last pointer event, affect document flow. */
+.metric-trend-tooltip-action{pointer-events:auto}
+@media (any-hover:none){
+ .metric-trend-readout{display:flex}
+ .metric-trend-tooltip,.desktop-hint{display:none}
+}
 .metric-trend-readout-main{display:flex;flex:1;align-items:baseline;flex-wrap:wrap;gap:.25rem .65rem;min-width:0}
 .metric-trend-readout-main span{color:var(--health-muted);font-size:var(--health-type-caption)}
 .metric-trend-readout-main strong{color:var(--health-ink);font-size:var(--health-type-body);font-weight:700;font-variant-numeric:tabular-nums}
