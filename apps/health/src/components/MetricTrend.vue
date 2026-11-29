@@ -289,7 +289,7 @@ onBeforeUnmount(()=>{document.removeEventListener('pointerdown',outside);generat
 .metric-trend-tooltip{position:absolute;top:0;transform:translateX(-50%);left:clamp(82px,var(--marker-x),calc(100% - 82px));min-width:100px;padding:.35rem .65rem;display:grid;gap:.15rem;background:var(--health-surface);border:1px solid var(--health-border-soft);border-radius:var(--health-radius-control);pointer-events:none;box-shadow:0 3px 12px #0001;z-index:1}
 .metric-trend-tooltip span{font-size:var(--health-type-caption);color:var(--health-muted)}
 .metric-trend-tooltip strong{display:flex;align-items:center;gap:.3rem;color:var(--health-ink);font-size:var(--health-type-body);white-space:nowrap}
-.metric-trend-readout{display:none;align-items:center;gap:.25rem;padding:.25rem .1rem;min-height:3.5rem;box-sizing:border-box}
+.metric-trend-readout{display:none;align-items:center;gap:.25rem;padding:.25rem .1rem;height:4.5rem;min-height:4.5rem;box-sizing:border-box}
 .touch-mode .metric-trend-readout{display:flex}
 .touch-mode .metric-trend-tooltip,.touch-mode .desktop-hint{display:none}
 .metric-trend-readout-main{display:flex;flex:1;align-items:baseline;flex-wrap:wrap;gap:.25rem .65rem;min-width:0}
