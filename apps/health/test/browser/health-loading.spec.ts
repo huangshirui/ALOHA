@@ -1,7 +1,7 @@
 import {test,expect,type Page} from '@playwright/test'
 
 /** No production endpoints, credentials or personal health records. */
-async function fixture(page:Page,withTrend=false){
+async function fixture(page:Page,withTrend=false,holdWorkspace=false){
   const space={id:'spc_fake',name:'Synthetic workspace',role:'owner'}
   const personId='per_fake'
   let metrics=Array.from({length:22},(_,i)=>({
@@ -16,6 +16,8 @@ async function fixture(page:Page,withTrend=false){
     ['2026-01-01',7],['2025-06-01',9],['2025-06-01',6],['2023-01-01',5],['2019-01-01',3],
   ].map(([date,value],i)=>({...observation('metric_fake_0'),id:'trend_fake_'+i,observedDate:date,valueNumber:value,status:'final'}))
   const requests:{path:string;cursor:string|null;search:string|null}[]=[]
+  let releaseWorkspace=()=>{}
+  const workspaceGate=holdWorkspace?new Promise<void>(resolve=>{releaseWorkspace=resolve}):Promise.resolve()
   let releaseFocus=()=>{}
   const focusGate=new Promise<void>(resolve=>{releaseFocus=resolve})
   let releaseRelations=()=>{}
@@ -32,7 +34,7 @@ async function fixture(page:Page,withTrend=false){
     const cursor=url.searchParams.get('cursor'),search=url.searchParams.get('search')
     requests.push({path,cursor,search})
     const reply=(data:unknown)=>route.fulfill({json:{data}})
-    if(path.endsWith('/workspace'))return reply({status:'bound',space,spaces:[space]})
+    if(path.endsWith('/workspace')){await workspaceGate;return reply({status:'bound',space,spaces:[space]})}
     if(path.endsWith('/profile'))return reply({displayName:'Synthetic',avatarUrl:null})
     if(path.endsWith('/own-person'))return reply({personId})
     if(path.endsWith('/snapshot')){
@@ -84,7 +86,7 @@ async function fixture(page:Page,withTrend=false){
     return route.fulfill({status:500,json:{error:'Unexpected synthetic request'}})
   })
   return {
-    releaseFocus,releaseRelations,
+    releaseWorkspace,releaseFocus,releaseRelations,
     failRelations:(status:number)=>{relationFailure=status},
     relationReads:()=>requests.filter(r=>r.path.endsWith('/relations')).length,
     metricReads:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).length,
@@ -98,6 +100,54 @@ async function fixture(page:Page,withTrend=false){
     holdMetric:()=>{let release=()=>{};metricGate=new Promise<void>(resolve=>{release=resolve});return ()=>{metricGate=null;release()}},
   }
 }
+
+test('cold body entry uses the real responsive focus layout before workspace verification',async({page})=>{
+  const fake=await fixture(page,false,true)
+  await page.goto('/health/')
+  const figure=page.getByRole('region',{name:'健康关注位置图'})
+  const card=page.getByRole('region',{name:'全部健康关注'})
+  const search=page.getByRole('searchbox',{name:'搜索关注事项'})
+  const tabs=page.getByRole('navigation',{name:'身体页面导航'})
+  const skeleton=page.getByRole('status',{name:'加载关注事项'})
+  await expect(page.getByRole('heading',{name:'身体健康'})).toBeVisible()
+  await expect(page.getByText('正在验证访问权限…')).toBeVisible()
+  await expect(figure).toBeVisible()
+  await expect(card).toBeVisible()
+  await expect(skeleton).toBeVisible()
+  await expect(search).toBeDisabled()
+  await expect(tabs.getByRole('button',{name:'指标'})).toBeDisabled()
+  await expect(page.getByText('合成关注',{exact:true})).toHaveCount(0)
+  await expect(page.locator('.health-entry-state')).toHaveCount(0)
+  const geometry=()=>page.locator('.body-explorer').evaluate(el=>{
+    const root=el.getBoundingClientRect()
+    const rect=(selector:string)=>{
+      const a=el.querySelector(selector)!.getBoundingClientRect()
+      return {left:a.left-root.left,top:a.top-root.top,width:a.width}
+    }
+    return {width:root.width,figure:rect('.body-figure-card'),list:rect('.body-region-card')}
+  })
+  const initial=await geometry()
+  expect(initial.width).toBeGreaterThan(250)
+  expect(initial.figure.width).toBeGreaterThan(200)
+  expect(initial.list.width).toBeGreaterThan(200)
+  const rowWidth=await skeleton.locator('.body-concern-placeholder').first().evaluate(el=>el.getBoundingClientRect().width)
+  expect(rowWidth).toBeGreaterThan(180)
+  fake.releaseWorkspace()
+  await expect(page.getByText('正在验证访问权限…')).toHaveCount(0)
+  await expect(skeleton).toBeVisible()
+  await expect(search).toBeEnabled()
+  const during=await geometry()
+  expect(during).toEqual(initial)
+  fake.releaseFocus()
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  await expect(skeleton).toHaveCount(0)
+  const loaded=await geometry()
+  expect(loaded.width).toBeCloseTo(initial.width,0)
+  expect(loaded.figure.width).toBeCloseTo(initial.figure.width,0)
+  expect(loaded.list.width).toBeCloseTo(initial.list.width,0)
+  expect(loaded.figure.left).toBeCloseTo(initial.figure.left,0)
+  expect(loaded.list.left).toBeCloseTo(initial.list.left,0)
+})
 
 test('first load, warm navigation, pagination, detail return and scoped refresh',async({page})=>{
   const fake=await fixture(page)
