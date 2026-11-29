@@ -7,7 +7,7 @@ import {
   type BodyMapBinding, type BodyMapConcern, type BodyPoint, type BodyView,
 } from '../body-map'
 
-const props=defineProps<{concerns:BodyMapConcern[];bindings:BodyMapBinding[];view:BodyView;selectedConcernId:string|null;attentionByConcern:Record<string,ConcernAttention>;loading?:boolean;error?:string;searchText?:string}>()
+const props=defineProps<{concerns:BodyMapConcern[];bindings:BodyMapBinding[];view:BodyView;selectedConcernId:string|null;attentionByConcern:Record<string,ConcernAttention>;loading?:boolean;locked?:boolean;error?:string;searchText?:string}>()
 const emit=defineEmits<{
   openConcern:[id:string]
   'update:view':[view:BodyView]
@@ -106,7 +106,7 @@ function clearPlacement(){
     <section class="ui-card body-figure-card" aria-label="健康关注位置图">
       <div class="body-view-switch" role="group" aria-label="人体视图">
         <button v-for="side in sides" :key="side" type="button"
-          :class="{active:view===side}" :aria-pressed="view===side" @click="switchView(side)">
+          :class="{active:view===side}" :aria-pressed="view===side" :disabled="locked" @click="switchView(side)">
           {{ side==='front'?'正面':'背面' }}
           <span v-if="!loading&&!error" class="body-view-count" :class="{hasItems:counts[side]>0}">{{ counts[side] }}</span>
         </button>
@@ -176,7 +176,7 @@ function clearPlacement(){
         </div>
         <label class="body-concern-search">
           <Search :size="17" aria-hidden="true"/>
-          <input v-model="search" type="search" aria-label="搜索关注事项" placeholder="搜索关注事项"/>
+          <input v-model="search" type="search" :disabled="locked" aria-label="搜索关注事项" placeholder="搜索关注事项"/>
         </label>
         <div v-if="loading" role="status" aria-label="加载关注事项" aria-busy="true"><div v-for="n in 4" :key="n" class="body-concern-item body-concern-placeholder" aria-hidden="true"><div class="body-concern-open"><span class="list-icon"/><span class="row-main"><i/><i/><i/></span></div><span class="body-concern-pin"/></div></div>
         <p v-else-if="error" role="alert" class="body-region-empty">{{ error }} <button type="button" class="inline-link" @click="emit('retry')">重试</button></p>
@@ -263,7 +263,7 @@ function clearPlacement(){
 .body-concern-item {display:flex;align-items:center;gap:.2rem;border-bottom:1px solid var(--health-border-soft);}
 .body-concern-item:last-child {border-bottom:0;}
 .body-concern-placeholder .list-icon,.body-concern-placeholder .body-concern-pin,.body-concern-placeholder i{display:block;background:var(--health-border);border-radius:.35rem;opacity:.65}
-.body-concern-placeholder .row-main{display:grid;gap:.42rem}.body-concern-placeholder i{width:70%;height:.7rem}.body-concern-placeholder i+i{width:52%;height:.58rem}.body-concern-placeholder i+i+i{width:35%}
+.body-concern-placeholder .row-main{display:grid;flex:1;min-width:0;gap:.42rem}.body-concern-placeholder i{width:70%;height:.7rem}.body-concern-placeholder i+i{width:52%;height:.58rem}.body-concern-placeholder i+i+i{width:35%}
 
 /* Selected list items use an extremely light, even outline. No left accent bar. */
 .body-concern-item.selected {
