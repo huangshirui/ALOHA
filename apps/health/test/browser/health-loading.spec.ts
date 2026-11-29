@@ -328,14 +328,18 @@ test('metric chart renders real dates, preserves duplicate-day readings and swit
   await hit.press('Escape')
   await expect(trend.locator('.metric-trend-marker')).toHaveCount(0)
   if(touch){
-    const before=await svg.boundingBox()
+    const geometry=()=>svg.evaluate(el=>{
+      const chart=el.getBoundingClientRect(),section=el.closest('.metric-trend')!.getBoundingClientRect()
+      return {height:chart.height,offset:chart.top-section.top}
+    })
+    const before=await geometry()
     await hit.tap()
     await expect(trend.locator('.metric-trend-marker')).toHaveCount(1)
     await expect(trend.getByRole('button',{name:'详情',exact:true})).toBeEnabled()
     await expect(trend.locator('.metric-trend-guide')).toHaveCount(1)
-    const after=await svg.boundingBox()
-    expect(after?.height).toBe(before?.height)
-    expect(after?.y).toBeCloseTo(before?.y??0,0)
+    const after=await geometry()
+    expect(after.height).toBe(before.height)
+    expect(after.offset).toBeCloseTo(before.offset,0)
     await hit.press('Escape')
   }else{
     await hit.hover()
