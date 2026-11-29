@@ -292,6 +292,12 @@ test('timeline deletion retains text and type filter and removes deleted project
 
 
 test('metric chart renders real dates, preserves duplicate-day readings and switches range',async({page},testInfo)=>{
+  // Reproduce a hybrid desktop whose primary pointer is reported as coarse,
+  // but the browser has a hover-capable mouse. Never choose layout from JS input events.
+  if(testInfo.project.name==='desktop')await page.addInitScript(()=>{
+    const match=window.matchMedia.bind(window)
+    window.matchMedia=(query:string)=>match(query==='(hover: none), (pointer: coarse)'?'all':query)
+  })
   const fake=await fixture(page,true)
   fake.releaseFocus()
   await page.goto('/health/')
@@ -312,6 +318,14 @@ test('metric chart renders real dates, preserves duplicate-day readings and swit
   await expect(trend.locator('.metric-trend-marker')).toHaveCount(0)
   await expect.poll(()=>svg.locator('path[fill="none"]').evaluateAll(paths=>paths.some(p=>/[Cc]/.test(p.getAttribute('d')||'')&&p.getAttribute('stroke-width')==='2'))).toBe(true)
   const touch=testInfo.project.name!=='desktop'
+  const touchReadout=trend.locator('.metric-trend-readout')
+  if(touch)await expect(touchReadout).toBeVisible()
+  else await expect(touchReadout).toBeHidden()
+  const geometry=()=>svg.evaluate(el=>{
+    const chart=el.getBoundingClientRect(),section=el.closest('.metric-trend')!.getBoundingClientRect()
+    return {height:chart.height,offset:chart.top-section.top}
+  })
+  const initialGeometry=await geometry()
   const readout=trend.locator(touch?'.metric-trend-readout':'.metric-trend-tooltip')
   await hit.focus()
   await hit.press('ArrowRight')
@@ -328,10 +342,6 @@ test('metric chart renders real dates, preserves duplicate-day readings and swit
   await hit.press('Escape')
   await expect(trend.locator('.metric-trend-marker')).toHaveCount(0)
   if(touch){
-    const geometry=()=>svg.evaluate(el=>{
-      const chart=el.getBoundingClientRect(),section=el.closest('.metric-trend')!.getBoundingClientRect()
-      return {height:chart.height,offset:chart.top-section.top}
-    })
     const before=await geometry()
     await hit.tap()
     await expect(trend.locator('.metric-trend-marker')).toHaveCount(1)
@@ -340,12 +350,20 @@ test('metric chart renders real dates, preserves duplicate-day readings and swit
     const after=await geometry()
     expect(after.height).toBe(before.height)
     expect(after.offset).toBeCloseTo(before.offset,0)
+    // A synthetic mouse event on a touch-only browser must not collapse the readout.
+    await hit.dispatchEvent('pointermove',{pointerType:'mouse',clientX:0,clientY:0})
+    await expect(touchReadout).toBeVisible()
+    expect((await geometry()).offset).toBeCloseTo(initialGeometry.offset,0)
     await hit.press('Escape')
   }else{
     await hit.hover()
+    await expect(touchReadout).toBeHidden()
+    expect((await geometry()).offset).toBeCloseTo(initialGeometry.offset,0)
     await expect(trend.locator('.metric-trend-marker')).toHaveCount(1)
     await expect(trend.locator('.metric-trend-guide')).toHaveCount(1)
     await page.mouse.move(0,0)
+    await expect(touchReadout).toBeHidden()
+    expect((await geometry()).offset).toBeCloseTo(initialGeometry.offset,0)
   }
   await expect(trend.locator('.metric-trend-marker')).toHaveCount(0)
   const fit=await svg.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest('.metric-trend')!.getBoundingClientRect();return a.width>0&&a.left>=b.left-1&&a.right<=b.right+1})
