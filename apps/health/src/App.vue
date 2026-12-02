@@ -280,6 +280,9 @@ function beginView(hit:{updatedAt:number}|undefined){
 function finishView(now=Date.now()){viewHasData.value=true;viewUpdatedAt.value=now;viewRefreshing.value=false;liveStatus.value='ready';liveMessage.value='已连接 LifeSpace'}
 function failView(e:unknown,hasData:boolean){
   if(optionDenied(e))return
+  if(!subjectPersonId.value&&e instanceof BrowserConnectionError){
+    clearLiveRecords();markLiveRecovery(e);liveStatus.value='error';liveMessage.value=e.message;return
+  }
   viewHasData.value=hasData;viewError.value=(hasData?'更新失败，显示上次成功加载的数据：':'')+(e instanceof Error?e.message:'读取失败')
   viewRefreshing.value=false;liveStatus.value='ready'
 }
