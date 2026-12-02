@@ -16,6 +16,7 @@ import { createHealthRecord, deleteHealthRecord, deleteConcernPresentation,
   getAlohaWorkspace, getAlohaUserProfile, patchConcernPresentation,
   getHealthSnapshot as apiSnapshot, getHealthPage as apiPage, getMetricSummaries as apiSummaries, getSelectedHealthRecords as apiSelected, getOwnSpacePerson, HealthApiError, updateHealthRecord, uploadHealthDocument,
   listConcernRelations as apiRelations,linkConcernRecord,unlinkConcernRecord,
+  listRegimenWork,editRegimenWork,actOnRegimenTask,type RegimenPlan,type RegimenTask,
   type FileUploadProgress,
   type HealthRecord, type HealthSnapshot, type HealthModelKey } from './health-api'
 import { decodeHealthRecord, emptyHealthData, encodeHealthFields, healthKinds, healthModelKey } from './health-live'
@@ -36,6 +37,7 @@ import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
 import RegimenWork from './components/RegimenWork.vue'
+import {linkedPlanTransition} from './health-regimen-work'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
 import {matchMetricReferenceFilter, metricReferenceState, type MetricReferenceFilter} from './metric-reference-filter'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
@@ -1544,6 +1546,20 @@ async function loadFormOptions(kind:HealthKind){
   }catch(e){if(valid()&&!optionDenied(e))formOptionsError.value=e instanceof Error?e.message:'表单选项加载失败'}
   finally{if(valid()){formOptionsLoading.value=false;formOptionsController=null}}
 }
+// Read a bounded complete snapshot before offering coordinated changes.
+// No hidden cascade, and no silent partial selection from a truncated list.
+async function linkedWorkRows<T>(spaceId:string,regimenId:string,kind:'plans'|'tasks',status:string){
+  const result:T[]=[];let cursor:string|null=null
+  for(let page=0;page<6;page++){
+    const params=new URLSearchParams({status});if(cursor)params.set('cursor',cursor)
+    const rows=await listRegimenWork<T>(spaceId,regimenId,kind,params)
+    assertOwnScope(rows.personId);result.push(...rows.items)
+    if(!rows.nextCursor)return result
+    if(rows.nextCursor===cursor)throw Error('关联列表分页异常')
+    cursor=rows.nextCursor
+  }
+  throw Error('关联记录较多，请先在方案详情中分批处理。')
+}
 async function formSave() {
   if(saving.value||quickMetricSaving.value||formOptionsLoading.value||formOptionsError.value)return
   formError.value=''
@@ -1610,6 +1626,21 @@ async function formSave() {
           if(history.items.length||history.nextCursor)throw Error('已经有历史记录的指标不能改动记录方式')
         }
       }
+      const transition=kind==='regimen'&&previous?linkedPlanTransition(previous.status,v.status):null
+      const workSpace=selectedSpaceId.value,workGeneration=scopeGeneration
+      let planChanges:RegimenPlan[]=[]
+      let taskChanges:RegimenTask[]=[]
+      if(transition&&previous){
+        const plans=await linkedWorkRows<RegimenPlan>(workSpace,previous.id,'plans','all')
+        const candidates=plans.filter(p=>transition.from.some(status=>status===p.status))
+        const verb=transition.to==='active'?'恢复所有已暂停的':transition.to==='paused'?'暂停':'停止'
+        if(candidates.length&&window.confirm('是否同时'+verb+' '+candidates.length+' 个关联提醒计划？\n不选择则保留原计划状态。'))planChanges=candidates
+        if(v.status==='stopped'){
+          const pending=await linkedWorkRows<RegimenTask>(workSpace,previous.id,'tasks','pending')
+          if(pending.length&&window.confirm('是否同时取消 '+pending.length+' 条尚未完成的关联待办？\n已完成历史将保留。'))taskChanges=pending
+        }
+        if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)throw Error('当前健康档案已切换')
+      }
       if(previous && fields) delete fields.subjectPersonId // immutable model ownership field
       const saved=kind==='document' && !previous
         ? await uploadHealthDocument(selectedSpaceId.value,uploadFile.value!,payload,
@@ -1624,6 +1655,24 @@ async function formSave() {
       if(previous) rows.splice(rows.indexOf(previous),1,mapped)
       else rows.unshift(mapped)
       if(kind==='concern'&&!previous){const hit=queryState.get<string[]>(scopeKey('focus'));if(hit){focusIds.value=[saved.id,...hit.data.filter(id=>id!==saved.id)];queryState.set(scopeKey('focus'),[...focusIds.value],['concern','presentation'],focusIds.value.length,Date.now(),hit.updatedAt);queryState.invalidate('concern')}}
+      let workWarning=''
+      if(transition&&previous){
+        let applied=0,planFailed=false
+        for(const row of planChanges){
+          if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)break
+          try{await editRegimenWork(workSpace,saved.id,'plans',row.id,{version:row.version,status:transition.to});applied++}
+          catch(e){planFailed=true;if(e instanceof HealthApiError&&[401,403].includes(e.status))break}
+        }
+        if(!planFailed)for(const row of taskChanges){
+          if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)break
+          try{await actOnRegimenTask(workSpace,saved.id,row.id,row.version,'cancel');applied++}
+          catch(e){if(e instanceof HealthApiError&&[401,403].includes(e.status))break}
+        }
+        if(applied<planChanges.length+taskChanges.length)workWarning='方案已保存；关联操作完成 '+applied+' / '+(planChanges.length+taskChanges.length)+'，请在详情中检查其余记录。'
+        else if(applied)workWarning='方案及 '+applied+' 项关联操作已保存。'
+        queryState.updatePrefix(scopeKey('regimen-work',saved.id),()=>undefined)
+        regimenRefreshEpoch.value++
+      }
       let presentationError=''
       if(kind==='concern') {
         const attention=parseConcernAttention(String(v.attention??'unset'))
@@ -1642,9 +1691,9 @@ async function formSave() {
         }
       }
       sheet.value='';formError.value=''
-      notice.value=relationWarning?'健康记录已保存，但关联失败：'+relationWarning
+      notice.value=workWarning|| (relationWarning?'健康记录已保存，但关联失败：'+relationWarning
         :presentationError?'健康记录已保存，但关注度未同步：'+presentationError
-        :'已保存至 LifeSpace。'
+        :'已保存至 LifeSpace。')
       saving.value=false
       if(selected.value?.kind!==kind || selected.value.id!==saved.id) show(kind,saved.id)
       else void activateHealthView(true)
