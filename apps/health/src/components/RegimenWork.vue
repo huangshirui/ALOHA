@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
-import {CalendarDays,ChevronRight,FileText,ListChecks,Plus,Repeat,Trash2,X} from 'lucide-vue-next'
+import {ChevronRight,FileText,ListChecks,Plus,Repeat,Trash2,X} from 'lucide-vue-next'
 import HealthSkeleton from './HealthSkeleton.vue'
 import {actOnRegimenTask,createRegimenWork,editRegimenWork,getHealthPage,HealthApiError,linkRegimenDocument,listRegimenWork,unlinkRegimenDocument,
   type HealthRecord,type RegimenDocument,type RegimenPlan,type RegimenTask} from '../health-api'
@@ -66,7 +66,7 @@ async function load(kind:RegimenWorkKind,more=false,force=false){
 }
 function reset(kind:RegimenWorkKind){props.cache.remove(key(kind));regions[kind].data=null;void load(kind,false,true)}
 watch(taskFilter,()=>{props.cache.set([...props.cachePrefix,'task-filter'],taskFilter.value,['regimen-work']);void load('tasks')})
-watch(()=>props.refreshEpoch,(value,previous)=>{if(value!==null&&value!==previous)for(const kind of kinds)void load(kind)})
+watch(()=>props.refreshEpoch,(value,previous)=>{if(value!==null&&value!==previous)for(const kind of kinds)void load(kind,false,true)})
 onMounted(()=>{for(const kind of kinds)void load(kind)})
 onBeforeUnmount(()=>{mounted=false;for(const controller of Object.values(controllers))controller?.abort();pickerController?.abort();emit('busy',false)})
 const today=()=>{
@@ -229,7 +229,6 @@ function removeDoc(row:RegimenDocument){
       <button v-if="regions.documents.data?.cursor" class="quiet-button" type="button" :disabled="regions.documents.loading||busy" @click="load('documents',true)">加载更多</button>
     </section>
     <p v-if="mutationError&&!sheet" class="form-error" role="alert">{{ mutationError }}</p>
-    <Teleport to="body">
       <div v-if="sheet" class="modal-backdrop" @click.self="close">
         <section class="drawer" role="dialog" aria-modal="true" :aria-label="sheet==='work'?'编辑提醒':'关联健康资料'">
           <div class="drawer-handle"/>
@@ -258,7 +257,6 @@ function removeDoc(row:RegimenDocument){
           </form>
         </section>
       </div>
-    </Teleport>
   </div>
 </template>
 <style scoped>
