@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {buildReminderRule,ownedWork,regimenWorkRoute,workQuery,workWrite} from './health-regimen-work'
+import {buildReminderRule,linkedPlanTransition,ownedWork,regimenWorkRoute,workQuery,workWrite} from './health-regimen-work'
 const root='/health/api/v1/spaces/spc_test/regimens/rec_regimen'
 describe('Regimen work contract (synthetic)',()=>{
   it('only exposes bounded work collections and known actions',()=>{
@@ -40,5 +40,16 @@ describe('Regimen work contract (synthetic)',()=>{
     expect(()=>workWrite('tasks','rec_regimen','per_self',{version:2,status:'completed'},true,'complete')).toThrow()
     expect(()=>workWrite('plans','rec_regimen','per_self',{status:'paused'},true)).toThrow()
     expect(ownedWork({id:'rec_task',version:2,subject:{kind:'record',modelKey:'health_regimen',recordId:'rec_other'}},'rec_regimen')).toBe(false)
+  })
+})
+
+describe('Optional regimen lifecycle synchronization',()=>{
+  it('targets only appropriate plan states and never implicitly reactivates retired plans',()=>{
+    expect(linkedPlanTransition('active','paused')).toEqual({from:['active'],to:'paused'})
+    expect(linkedPlanTransition('paused','active')).toEqual({from:['paused'],to:'active'})
+    expect(linkedPlanTransition('active','completed')).toEqual({from:['active','paused'],to:'retired'})
+    expect(linkedPlanTransition('paused','stopped')).toEqual({from:['active','paused'],to:'retired'})
+    expect(linkedPlanTransition('stopped','active')).toBeNull()
+    expect(linkedPlanTransition('active','active')).toBeNull()
   })
 })
