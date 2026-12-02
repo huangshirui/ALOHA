@@ -698,6 +698,7 @@ async function handleRegimenWork(request:Request,fetchImpl:Fetcher,core:string,b
     const previous=await getRecord(fetchImpl,core,bearer,target)
     if(previous instanceof Response)return previous
     if(!ownedWork(previous,regimenId)||previous.id!==route.itemId)return json('work_not_in_regimen',404)
+    if(!object(body)||previous.version!==body.version)return json('version_conflict',409)
     if(route.action)target+='/actions/'+route.action
   }
   const response=await send(fetchImpl,core+target,{method:request.method,headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(fields)})
