@@ -2,7 +2,7 @@
 export const HEALTH_STALE_MS=120_000
 export const HEALTH_GC_MS=900_000
 export const HEALTH_REFRESH_PAGES=6
-export type QueryTag='concern'|'metric'|'observation'|'event'|'document'|'regimen'|'assessment'|'relation'|'presentation'
+export type QueryTag='concern'|'metric'|'observation'|'event'|'document'|'regimen'|'assessment'|'relation'|'presentation'|'regimen-work'
 export type QueryKey=readonly (string|number|null)[]
 export type QueryHit<T>={data:T;fresh:boolean;updatedAt:number}
 type Entry={data:unknown;updatedAt:number;touchedAt:number;invalidated:boolean;tags:readonly QueryTag[];weight:number}
