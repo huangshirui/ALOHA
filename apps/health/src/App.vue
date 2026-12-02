@@ -2219,7 +2219,7 @@ function detailName(kind: HealthKind,record:any) {
                 :key="selectedSpaceId+':'+subjectPersonId+':'+current.id" :space-id="selectedSpaceId" :person-id="subjectPersonId"
                 :regimen-id="current.id" :source-id="current.sourceDocumentId||''" :refresh-epoch="regimenRefreshEpoch"
                 :cache="queryState" :coordinator="readCoordinator" :cache-prefix="scopeKey('regimen-work',current.id)"
-                @open-document="show('document',$event)" @denied="optionDenied" @busy="relationBusy=$event"/>
+                @open-document="show('document',$event)" @denied="optionDenied" @busy="relationBusy=$event" @saved="notice=$event"/>
               <section v-else-if="selected.kind!=='regimen'" class="ui-card"><div class="card-heading"><h2>{{ selected.kind==='assessment'?'判断依据':selected.kind==='document'?'由这份资料整理':'关联资料' }}</h2></div>
                 <template v-if="selected.kind==='document'">
                   <button v-if="liveMode&&documentRelatedState==='idle'" type="button" class="quiet-button" @click="loadDocumentRelated(current.id)">加载从这份资料整理的测量</button>
