@@ -709,3 +709,6 @@
 /* Shared data-status line: reserved height avoids layout jumps on refresh. */
 .health-query-status{min-height:1.15rem;margin:-.1rem 0 .45rem;color:var(--health-muted);font-size:var(--health-type-caption);line-height:1.4}
 .health-query-status [role=alert]{color:var(--health-danger)}
+
+/* A regimen's compact source reference and work cards have independent heights. */
+.regimen-detail-layout{align-items:start}
