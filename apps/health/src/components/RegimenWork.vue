@@ -9,7 +9,7 @@ import type {RegimenWorkKind} from '../health-regimen-work'
 
 const props=defineProps<{spaceId:string;personId:string;regimenId:string;sourceId:string;refreshEpoch:number|null;
   cache:HealthQueryState;coordinator:HealthReadCoordinator;cachePrefix:QueryKey}>()
-const emit=defineEmits<{openDocument:[id:string];denied:[error:unknown];busy:[value:boolean]}>()
+const emit=defineEmits<{openDocument:[id:string];denied:[error:unknown];busy:[value:boolean];saved:[message:string]}>()
 type WorkRow=RegimenTask|RegimenPlan|RegimenDocument
 type Projection={items:WorkRow[];cursor:string|null;pages:number}
 type Region={data:Projection|null;loading:boolean;error:string}
@@ -29,7 +29,7 @@ const errorText=(e:unknown)=>e instanceof HealthApiError?e.message:e instanceof 
 const key=(kind:RegimenWorkKind):QueryKey=>[...props.cachePrefix,kind,kind==='tasks'?taskFilter.value:'all']
 function clearDenied(kind:RegimenWorkKind,e:unknown){
   if(e instanceof HealthApiError&&[401,403].includes(e.status)){
-    props.cache.remove(key(kind));regions[kind].data=null
+    props.cache.updatePrefix<Projection>([...props.cachePrefix,kind],()=>undefined);regions[kind].data=null
     if(e.status===401)emit('denied',e)
   }
 }
@@ -106,17 +106,37 @@ function canEditPlan(row:RegimenPlan){
   return false
 }
 function close(){if(!busy.value){sheet.value='';mutationError.value='';pickerController?.abort()}}
+function reconcile(kind:RegimenWorkKind,row:WorkRow|null,removedId?:string){
+  const prefix=[...props.cachePrefix,kind]
+  const apply=(data:Projection,k:QueryKey):Projection=>{
+    const filter=k[prefix.length]
+    const matches=kind!=='tasks'||filter==='all'||(row as RegimenTask|null)?.status===filter
+    let items=data.items.filter(item=>item.id!==removedId)
+    if(row){
+      const exists=items.some(item=>item.id===row.id)
+      if(exists)items=matches?items.map(item=>item.id===row.id?row:item):items.filter(item=>item.id!==row.id)
+    }
+    return {...data,items}
+  }
+  props.cache.updatePrefix<Projection>(prefix,apply)
+  if(regions[kind].data)regions[kind].data=apply(regions[kind].data!,key(kind))
+}
 async function mutate(kind:RegimenWorkKind,op:()=>Promise<unknown>,finish?:()=>void){
   if(busy.value)return
   busy.value=true;emit('busy',true);mutationError.value=''
   try{
-    await op()
+    const result=await op()
     if(!mounted)return
+    if(kind!=='documents'&&result&&typeof result==='object'&&'id' in result)reconcile(kind,result as WorkRow)
     props.cache.invalidate('regimen-work',...(kind==='documents'?['relation' as const]:[]))
     finish?.()
+    emit('saved','已保存至 LifeSpace。')
     // Reload whole bounded cursor window; never mix an old cursor and new first page.
     await Promise.all((kind==='documents'?['documents'] as const:['plans','tasks'] as const).map(k=>load(k,false,true)))
-  }catch(e){if(mounted){clearDenied(kind,e);mutationError.value=errorText(e)}}
+  }catch(e){if(mounted){clearDenied(kind,e);mutationError.value=errorText(e);if(kind==='documents'){
+    // A preceding selected link may already have committed; refresh even on partial failure.
+    props.cache.invalidate('relation');await load('documents',false,true)
+  }}}
   finally{busy.value=false;emit('busy',false)}
 }
 async function saveWork(){
@@ -172,12 +192,13 @@ async function saveDocs(){
   await mutate('documents',async()=>{
     for(const id of [...pickerSelected.value]){
       await linkRegimenDocument(props.spaceId,props.regimenId,id)
+      if(!mounted)return
       pickerSelected.value=pickerSelected.value.filter(x=>x!==id)
     }
   },()=>{sheet.value=''})
 }
 function removeDoc(row:RegimenDocument){
-  if(window.confirm('解除关联？原资料不会被删除。'))void mutate('documents',()=>unlinkRegimenDocument(props.spaceId,props.regimenId,row.id))
+  if(window.confirm('解除关联？原资料不会被删除。'))void mutate('documents',async()=>{await unlinkRegimenDocument(props.spaceId,props.regimenId,row.id);reconcile('documents',null,row.id)})
 }
 </script>
 
