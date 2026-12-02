@@ -40,16 +40,18 @@ describe('LifeSpace Health projection (synthetic only)', () => {
     expect(fields.when).toEqual({kind:'date',start:'2026-12-31',endExclusive:'2027-01-01'})
     expect(fields.location).toEqual({name:'示例地点'})
   })
-  it('maps repeat plans to real structured recurrence rules', () => {
+  it('writes only regimen facts, even if a legacy draft contains recurrence fields', () => {
     const fields=encodeHealthFields('regimen',{
-      name:'每周示例',regimenType:'wellness',instructions:'测试用途',
+      name:'示例方案',regimenType:'wellness',instructions:'测试用途',
       recurrence:'weekly',firstDueDate:'2026-10-26',status:'active',
+      startDate:'2026-10-20',endDate:'2026-11-20',
     },'per_synthetic')
-    expect(fields.recurrence).toEqual({mode:'calendar',frequency:'weekly',
-      interval:1,weekdays:['MO']})
-    const loaded=decodeHealthRecord('regimen',rec('regimen',{recurrence:fields.recurrence,
-      name:'每周示例',status:'active'}))
-    expect(loaded).toMatchObject({recurrence:'weekly',version:3})
+    expect(fields).toMatchObject({name:'示例方案',subjectPersonId:'per_synthetic',
+      startDate:'2026-10-20',endDate:'2026-11-20',status:'active'})
+    expect(fields).not.toHaveProperty('recurrence')
+    expect(fields).not.toHaveProperty('firstDueDate')
+    const loaded=decodeHealthRecord('regimen',rec('regimen',{name:'示例方案',status:'active'}))
+    expect(loaded).toMatchObject({version:3,name:'示例方案',status:'active'})
   })
   it('allows document metadata edits but never fabricates or replaces the immutable File reference', () => {
     expect(encodeHealthFields('document',{
