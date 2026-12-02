@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { BrowserConnectionError } from '../../browser-session'
 import { editableSnapshot } from './health-editor'
 import { selectedAuthorizedHealthSpace } from './health-space-entry'
 import { newestFirst, pageOf, pageCount, recentMetricIds, searchMetrics } from './health-concern-view'
@@ -109,6 +110,11 @@ const selectedSpaceId = ref('')
 const subjectPersonId = ref('')
 const liveStatus = ref<'idle'|'loading'|'ready'|'error'>('idle')
 const liveMessage = ref('')
+const liveRecovery = ref<'auth'|'network'|null>(null)
+function markLiveRecovery(e:unknown){
+  liveRecovery.value=e instanceof HealthApiError&&e.status===401?'auth':e instanceof BrowserConnectionError?'network':null
+}
+function reopenHealth(){window.location.reload()}
 // The Home slot is reserved for a future cross-domain overview; land on Body for now.
 const activeTab = ref<Tab>('body')
 const bodyTab = ref<BodyTab>('focus')
@@ -957,6 +963,8 @@ async function chooseLiveSpace(spaceId:string) {
   await loadLiveRecords(bodyTab.value)
 }
 async function initializeLive() {
+  if(liveStatus.value==='loading'||scopeChecking.value)return
+  liveRecovery.value=null
   clearLiveRecords();selectedSpaceId.value='';subjectPersonId.value='';liveSpaces.value=[]
   liveStatus.value='loading'; liveMessage.value='正在验证访问权限…'
   try {
@@ -973,7 +981,7 @@ async function initializeLive() {
     }
     await chooseLiveSpace(stored)
   } catch(e) {
-    liveStatus.value='error';liveMessage.value=e instanceof Error?e.message:'无法连接 LifeSpace'
+    markLiveRecovery(e);liveStatus.value='error';liveMessage.value=e instanceof Error?e.message:'无法连接 LifeSpace'
   }
 }
 async function loadHubProfile(){
@@ -995,17 +1003,19 @@ async function recheckHealthScope(){
     if(generation!==scopeGeneration)return
     if(person.personId!==personId)throw new HealthApiError(403,null)
     if(activeTab.value==='body'&&!sheet.value&&!saving.value&&!deleting.value&&!viewBusy.value)void activateHealthView()
-  }catch(e){if(generation===scopeGeneration){clearLiveRecords();subjectPersonId.value='';liveStatus.value='error';liveMessage.value=e instanceof Error?e.message:'无法验证当前健康档案'}}
+  }catch(e){if(generation===scopeGeneration){clearLiveRecords();subjectPersonId.value='';markLiveRecovery(e);liveStatus.value='error';liveMessage.value=e instanceof Error?e.message:'无法验证当前健康档案'}}
   finally{scopeChecking.value=false;if(generation===scopeGeneration)void nextTick(()=>window.scrollTo({top:scroll,behavior:'auto'}))}
 }
 function onHealthVisibility(){
   if(document.visibilityState==='hidden'){hiddenAt=Date.now();return}
   if(!liveMode||!hiddenAt)return
   const elapsed=Date.now()-hiddenAt;hiddenAt=0
+  if(liveStatus.value==='error'&&liveRecovery.value==='network'){void initializeLive();return}
   if(elapsed>=HEALTH_STALE_MS)void recheckHealthScope()
   else refreshStaleVisibleView()
 }
 function refreshStaleVisibleView(){
+  if(liveMode&&document.visibilityState==='visible'&&liveStatus.value==='error'&&liveRecovery.value==='network'){void initializeLive();return}
   if(liveMode&&document.visibilityState==='visible'&&activeTab.value==='body'&&!viewBusy.value&&!scopeChecking.value&&!sheet.value&&!saving.value&&!deleting.value&&viewUpdatedAt.value!==null&&Date.now()-viewUpdatedAt.value>=HEALTH_STALE_MS)void activateHealthView()
 }
 onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onHealthVisibility);window.removeEventListener('online',refreshStaleVisibleView);readCoordinator.clear();queryState.clear();viewStates.clear()})
@@ -1105,7 +1115,7 @@ let relationOptionPages=0
 let optionsSequence=0
 function optionDenied(e:unknown){
   if(e instanceof HealthApiError&&[401,403].includes(e.status)){
-    clearLiveRecords();subjectPersonId.value='';sheet.value='';liveStatus.value='error';liveMessage.value=e.message;return true
+    clearLiveRecords();subjectPersonId.value='';sheet.value='';markLiveRecovery(e);liveStatus.value='error';liveMessage.value=e.message;return true
   }
   return false
 }
@@ -1887,7 +1897,9 @@ function detailName(kind: HealthKind,record:any) {
           <template v-if="liveStatus==='error'">
             <h2>健康档案暂时无法加载</h2>
             <p>{{ liveMessage }}</p>
-            <button type="button" class="quiet-button" @click="initializeLive">重新检查</button>
+            <button v-if="liveRecovery==='auth'" type="button" class="quiet-button" @click="reopenHealth">重新登录</button>
+            <button v-else type="button" class="quiet-button" @click="initializeLive">重新检查</button>
+            <a v-if="liveRecovery" :href="hubSettingsUrl" class="inline-link">通过应用设置恢复登录</a>
           </template>
           <HealthSkeleton v-else label="正在连接健康档案" :rows="4"/>
         </div>

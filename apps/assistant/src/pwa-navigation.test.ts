@@ -1,20 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { assistantNavigationFallbackAllowlist } from '../pwa-navigation'
+import { authenticatedPwaWorkbox } from '../../pwa-policy'
 
-describe('temporary Assistant root PWA navigation boundary', () => {
-  const matches = (pathname: string) =>
-    assistantNavigationFallbackAllowlist.some(pattern => pattern.test(pathname))
-
-  it('retains offline navigation only for the root-hosted Assistant', () => {
-    expect(matches('/')).toBe(true)
+describe('authenticated PWA navigation boundary', () => {
+  it('does not provide a cached navigation fallback for any route', () => {
+    expect(authenticatedPwaWorkbox().navigateFallback).toBeNull()
+    expect(authenticatedPwaWorkbox().globIgnores).toContain('**/*.html')
+    expect(authenticatedPwaWorkbox().cleanupOutdatedCaches).toBe(true)
   })
-
-  it.each([
-    '/health', '/health/', '/health/api/v1/profile',
-    '/settings', '/settings/', '/settings/api/v1/me',
-    '/finance/', '/things/', '/assistant/', '/v1/interactions',
-    '/something-unrelated',
-  ])('does not intercept another application or API: %s', path => {
-    expect(matches(path)).toBe(false)
+  it('preserves surface-specific exclusions', () => {
+    expect(authenticatedPwaWorkbox(['**/pdf-assets/**']).globIgnores).toContain('**/pdf-assets/**')
   })
 })

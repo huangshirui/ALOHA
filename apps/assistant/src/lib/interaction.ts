@@ -1,3 +1,4 @@
+import { authenticatedFetch, isAuthenticationRedirect } from '../../../browser-session'
 import type { InteractionInput, RunEvent } from '@aloha/contracts'
 
 export class InteractionRequestError extends Error {
@@ -58,7 +59,7 @@ export const runInteraction = async (
     /\/$/,
     '',
   )
-  const response = await fetch(`${gatewayUrl}/v1/interactions`, {
+  const response = await authenticatedFetch(`${gatewayUrl}/v1/interactions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -67,6 +68,7 @@ export const runInteraction = async (
     signal: options.signal,
   })
 
+  if (isAuthenticationRedirect(response)) throw new InteractionRequestError(401, 'access_required')
   if (!response.ok) {
     throw new InteractionRequestError(
       response.status,

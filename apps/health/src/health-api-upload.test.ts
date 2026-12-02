@@ -19,6 +19,7 @@ describe('same-origin Health file upload progress',()=>{
       responseText=JSON.stringify({data:{id:'rec_synthetic',version:1}})
       withCredentials=false
       open(method:string,url:string){actions.push(method+' '+url)}
+      setRequestHeader(name:string,value:string){expect(name).toBe('X-Requested-With');expect(value).toBe('XMLHttpRequest')}
       send(body:FormData){
         expect(body.get('file')).toBeInstanceOf(File)
         expect(this.withCredentials).toBe(true)
@@ -55,6 +56,7 @@ describe('same-origin Health file upload progress',()=>{
       withCredentials=false
       timeout=0
       open(){}
+      setRequestHeader(name:string,value:string){expect(name).toBe('X-Requested-With');expect(value).toBe('XMLHttpRequest')}
       send(){
         this.upload.onprogress?.({lengthComputable:false,loaded:1,total:0} as ProgressEvent)
         this.onload?.()

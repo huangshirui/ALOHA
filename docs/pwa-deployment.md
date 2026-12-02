@@ -74,22 +74,34 @@ Each surface independently owns:
 
 A PWA split does not imply a backend split. Gateway and Agent Control remain shared only where their responsibilities apply. Structured domain PWAs must not be routed through Agent Control by default.
 
-## Transitional Assistant root Service Worker / 根作用域缓存隔离
+## Authenticated PWA navigation and session recovery / PWA 认证与缓存
 
-While the Assistant is served from the root `/`, its installable PWA has a
-root-scoped Service Worker. A default Workbox SPA navigation fallback would
-otherwise intercept requests to independently routed peer paths such as
-`/health/` and `/settings/` and return the cached Assistant page, even when
-the Cloudflare Workers Routes are correctly configured.
+All protected ALOHA surfaces use network navigation rather than a precached
+HTML shell, including the transitional root-hosted Assistant. Workbox may
+precache build-time static assets but must exclude HTML, API responses,
+authentication redirects and private data. No SPA navigation fallback may
+intercept API or peer paths. Auto-update and old precache cleanup remain
+enabled; no broad deletion of caches or other apps' service workers.
+Cold offline launch deliberately has no cached authenticated HTML. The
+browser's normal offline error is preferable to obscuring Access admission.
 
-The temporary Assistant Workbox `navigateFallbackAllowlist` therefore
-allows only `/` to use the Assistant offline shell. Health, Settings,
-Finance, Things and their API routes must reach their own independently
-deployed Workers. Keep this boundary in place until the separate
-`/assistant/` PWA scope migration is explicitly approved. Existing clients
-may need to visit/reload the Assistant root page to receive the updated
-Service Worker; an incognito window can distinguish an existing stale
-Service Worker from a server-side routing problem.
+Same-origin API calls send `X-Requested-With: XMLHttpRequest` so Access can
+return 401 on expired sessions; do not follow login redirects as API
+responses. See [Access AJAX session management](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#ajax).
+Provide a user-initiated full navigation to renew authentication. Distinguish
+401 from permission denial and network failure; do not infer authentication
+failure from a transport error alone. Never automatically replay a write,
+upload or Agent interaction. Health may retry failed initialization on
+foreground or network recovery, subject to its existing scope checks.
+No private response data, identifiers or tokens in browser diagnostics.
+
+Release verification: inspect generated Service Workers for no HTML precache
+or NavigationRoute fallback; verify cold/warm entry, old-worker upgrade,
+missing/expired Access cookies, direct API navigation, offline/reconnect and
+peer routes in real browsers. A previously installed worker may still need
+a full online reload or a visit to Settings to renew the Access session
+before updating. Keep independently deployed surfaces and Settings' non-PWA
+boundary. This is a candidate until automated and device checks pass.
 
 ## Production-first release policy / 生产优先迭代
 

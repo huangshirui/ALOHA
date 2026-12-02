@@ -12,6 +12,11 @@ const draft = ref('')
 const latestInput = ref('')
 const output = ref('')
 const errorMessage = ref('')
+const loginRequired = ref(false)
+function reopenAssistant(){
+  if(draft.value.trim()&&!window.confirm('重新登录将离开当前页面，未发送的内容不会自动保存。继续吗？'))return
+  window.location.reload()
+}
 const state = ref<SurfaceState>('idle')
 const conversationId = ref<string>()
 const surfaceGeneration = ref(0)
@@ -47,6 +52,7 @@ const submit = async () => {
   latestInput.value = text
   output.value = ''
   errorMessage.value = ''
+  loginRequired.value = false
   state.value = 'submitting'
 
   try {
@@ -88,7 +94,9 @@ const submit = async () => {
     }
 
     if (error instanceof InteractionRequestError) {
+      loginRequired.value = error.status === 401
       errorMessage.value =
+        loginRequired.value ? '登录状态已失效，请重新登录。消息不会自动重发。' :
         error.code === 'runtime_backend_not_configured'
           ? 'n8n Agent 后端尚未配置。'
           : 'ALOHA 暂时无法接受这个请求。'
@@ -112,6 +120,7 @@ const newContext = () => {
   latestInput.value = ''
   output.value = ''
   errorMessage.value = ''
+  loginRequired.value = false
   draft.value = ''
   state.value = 'idle'
 }
@@ -146,6 +155,7 @@ const newContext = () => {
           <p v-if="output" class="output-text">{{ output }}</p>
           <p v-else-if="isWorking" class="placeholder-text">等待结果…</p>
           <p v-if="errorMessage" class="error-text">{{ errorMessage }}</p>
+          <button v-if="loginRequired" type="button" @click="reopenAssistant">重新登录</button>
         </section>
       </div>
     </section>

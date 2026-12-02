@@ -1,4 +1,5 @@
 /** Browser-only, same-origin client. Never accepts or stores LifeSpace tokens. */
+import { accessRequestHeaders, authenticatedFetch, isAuthenticationRedirect } from '../../browser-session'
 export type HealthModelKey =
   | 'health_concern' | 'health_metric' | 'health_observation' | 'health_event'
   | 'health_document' | 'health_assessment' | 'health_regimen'
@@ -23,7 +24,7 @@ export class HealthApiError extends Error {
       ? 'LifeSpace 当前环境尚未发布健康模型；请管理员完成模型发布及 ALOHA 模型访问配置。'
       :code==='own_person_not_linked'
         ? '当前空间尚未关联你的人员档案，请到 LifeSpace 检查成员关联。'
-        :status===401?'请先通过 Access 登录'
+        :status===401?'登录状态已失效，请重新登录'
         :status===403?'当前用户没有该空间或模型的访问权限'
         :status===404?'所请求的空间、记录或服务不存在'
         :status===409?'记录已被更新，请刷新后重试'
@@ -40,7 +41,7 @@ function safeErrorCode(payload:unknown):string|null {
     ?code:null
 }
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(base + path, {
+  const response = await authenticatedFetch(base + path, {
     ...init,
     credentials: 'same-origin',
     headers: {
@@ -48,6 +49,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.body === undefined ? {} : {'Content-Type':'application/json'}),
     },
   })
+  if (isAuthenticationRedirect(response)) throw new HealthApiError(401,null)
   if (!response.ok) {
     const payload:unknown=await response.json().catch(()=>null)
     throw new HealthApiError(response.status,safeErrorCode(payload))
@@ -157,6 +159,7 @@ export function uploadHealthDocument(
     const xhr=new XMLHttpRequest()
     xhr.open('POST',base+'/spaces/'+encodeURIComponent(spaceId)+'/documents/upload')
     xhr.withCredentials=true
+    xhr.setRequestHeader('X-Requested-With',accessRequestHeaders['X-Requested-With'])
     xhr.timeout=180000
     let transferred=false
     onProgress({phase:'uploading',percent:0})
@@ -176,6 +179,7 @@ export function uploadHealthDocument(
     xhr.onabort=()=>reject(new Error('上传已取消'))
     xhr.onload=()=>{
       if(xhr.status<200||xhr.status>=300){
+        if(xhr.status===401){reject(new HealthApiError(401,null));return}
         const detail=xhr.status===413?'文件大小超过 15 MB 限制':
           xhr.status===415?'请上传有效的 PDF、PNG、JPEG 或 WebP 文件':
           xhr.status===403?'没有上传该资料的权限':
@@ -198,7 +202,8 @@ export const HEALTH_PREVIEW_MAX_BYTES = 15 * 1024 * 1024
 export interface HealthDocumentFile { blob:Blob; name:string }
 export async function readHealthDocument(spaceId:string,recordId:string,signal?:AbortSignal):Promise<HealthDocumentFile>{
   const url=base+'/spaces/'+encodeURIComponent(spaceId)+'/documents/'+encodeURIComponent(recordId)+'/download'
-  const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal})
+  const response=await authenticatedFetch(url,{credentials:'same-origin',cache:'no-store',signal})
+  if(response.status===401||isAuthenticationRedirect(response))throw new HealthApiError(401,null)
   if(!response.ok||!response.body)throw new Error('无法读取文件（HTTP '+response.status+'）')
   const type=((response.headers.get('Content-Type')??'').split(';')[0]??'').trim().toLowerCase()
   if(!['application/pdf','image/png','image/jpeg','image/webp'].includes(type)){
