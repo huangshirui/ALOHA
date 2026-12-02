@@ -67,3 +67,12 @@ export function workWrite(kind:'tasks'|'plans',recordId:string,personId:string,r
       return {firstDueDate:raw.firstDueDate,endDate:raw.endDate??null,recurrence:buildReminderRule(raw.mode,raw.frequency,raw.interval,raw.firstDueDate)}})()
   return {...fields,...schedule,...(patch?{version:raw.version}:{subject:regimenSubject(recordId),assigneePersonIds:[personId]})}
 }
+
+/** Optional app-side lifecycle coordination; no automatic cross-model cascade. */
+export function linkedPlanTransition(previous:unknown,next:unknown):{from:('active'|'paused')[];to:'active'|'paused'|'retired'}|null{
+  if(previous===next)return null
+  if(next==='paused')return {from:['active'],to:'paused'}
+  if(next==='completed'||next==='stopped')return {from:['active','paused'],to:'retired'}
+  if(previous==='paused'&&next==='active')return {from:['paused'],to:'active'}
+  return null
+}
