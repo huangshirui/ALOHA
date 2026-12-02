@@ -424,3 +424,45 @@ test('metric chart renders real dates, preserves duplicate-day readings and swit
   await expect(trend.locator('.metric-trend-marker')).toHaveCount(0)
   await expect(svg).toBeVisible()
 })
+
+test('expired Access session offers top-level login recovery instead of repeated API retries',async({page})=>{
+  const fake=await fixture(page)
+  fake.releaseFocus()
+  let expired=true,requests=0
+  await page.route('**/health/api/v1/workspace',async route=>{
+    requests++
+    expect(route.request().headers()['x-requested-with']).toBe('XMLHttpRequest')
+    if(expired)return route.fulfill({status:401,body:''})
+    return route.fallback()
+  })
+  await page.goto('/health/')
+  await expect(page.getByText('登录状态已失效，请重新登录',{exact:true})).toBeVisible()
+  await expect(page.getByText('合成关注',{exact:true})).toHaveCount(0)
+  expect(requests).toBe(1)
+  const login=page.getByRole('button',{name:'重新登录',exact:true})
+  await expect(login).toBeVisible()
+  expired=false
+  await login.click()
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  expect(requests).toBe(2)
+})
+
+test('failed workspace connection is retried on network recovery without replaying writes',async({page})=>{
+  const fake=await fixture(page)
+  fake.releaseFocus()
+  let unavailable=true,requests=0
+  await page.route('**/health/api/v1/workspace',async route=>{
+    requests++
+    if(unavailable)return route.abort('failed')
+    return route.fallback()
+  })
+  await page.goto('/health/')
+  await expect(page.getByText(/暂时无法连接服务|当前设备已离线/)).toBeVisible()
+  await expect(page.getByText('Failed to fetch')).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'重新登录',exact:true})).toHaveCount(0)
+  expect(requests).toBe(1)
+  unavailable=false
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  expect(requests).toBe(2)
+})

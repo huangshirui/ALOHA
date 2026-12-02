@@ -32,7 +32,8 @@
     "verify:m3-runtime": "node scripts/verify-m3-runtime.mjs",
     "validate:assets": "node scripts/validate-public-assets.mjs",
     "verify:release-isolation": "node scripts/check-release-isolation.mjs",
-    "check": "npm run typecheck && npm run test && npm run validate:assets && npm run verify:release-isolation && npm run build"
+    "verify:pwa-cache": "node scripts/check-pwa-cache.mjs",
+    "check": "npm run typecheck && npm run test && npm run validate:assets && npm run verify:release-isolation && npm run build && npm run verify:pwa-cache"
   },
   "devDependencies": {
     "vitest": "^4.1.11"

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
+import { authenticatedPwaWorkbox } from '../pwa-policy'
 
 export default defineConfig({
   base: '/health/',
@@ -13,7 +14,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       // Large PDF and chart renderer assets are loaded only on demand, not precached.
-      workbox: {globIgnores: ['**/pdf.worker*.mjs','**/pdf.worker*.js','**/pdf-assets/**','**/health-chart-engine-*.js']},
+      workbox: authenticatedPwaWorkbox(['**/pdf.worker*.mjs','**/pdf.worker*.js','**/pdf-assets/**','**/health-chart-engine-*.js']),
       manifest: {
         name: 'ALOHA Health',
         short_name: 'Health',

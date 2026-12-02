@@ -50,6 +50,7 @@ async function refreshSpaces(){
     spaceError.value=e instanceof Error?e:new Error('无法读取空间绑定')
   }finally{spaceBusy.value=false}
 }
+function reopenSettings(){window.location.reload()}
 function refresh(){if(!spaceBusy.value||!workspace.value)void Promise.all([refreshProfile(),refreshSpaces()])}
 async function configure(operation:()=>Promise<WorkspaceView>){
   if(spaceBusy.value||!workspace.value||workspace.value.status==='bound'||workspace.value.status==='creating')return
@@ -120,9 +121,9 @@ onMounted(refresh)
         <div v-if="needsAccess" class="settings-auth-notice" role="alert">
           <CircleAlert :size="22" aria-hidden="true"/>
           <div><strong>Settings 尚未获得有效的 Access 登录凭证</strong>
-            <p>其他 ALOHA 应用的登录状态不能直接证明此 Preview 已受 Access 保护。请通过受保护的 Settings 入口重新访问。</p>
+            <p>请重新登录以恢复当前应用会话。不同预览环境的登录凭证不能互相替代。</p>
           </div>
-          <button type="button" class="settings-refresh-action" @click="refresh"><RefreshCw :size="16"/> 重试</button>
+          <button type="button" class="settings-refresh-action" @click="reopenSettings"><RefreshCw :size="16"/> 重新登录</button>
         </div>
 
         <div v-else-if="profileError" class="settings-inline-notice" role="status">

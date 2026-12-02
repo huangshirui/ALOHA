@@ -1,3 +1,4 @@
+import { authenticatedFetch, isAuthenticationRedirect } from '../../browser-session'
 export interface UserProfile {displayName:string;avatarUrl:string|null}
 import type {WorkspaceView,WorkspaceSpace} from '@aloha/contracts'
 export type Space=WorkspaceSpace
@@ -24,16 +25,17 @@ export class SettingsApiError extends Error {
       workspace_create_denied:'LifeSpace 未允许创建空间，请检查应用授权或输入',
       spaces_unavailable:'LifeSpace 空间列表暂不可用，不会自动创建或切换空间',
     }
-    super(reason[code]??(status===403?'当前账号没有访问 Settings 的权限':
+    super(reason[code]??(status===401?'登录状态已失效，请重新登录':status===403?'当前账号没有访问 Settings 的权限':
       status>=500?'Settings 服务暂时不可用':'设置数据读取失败'))
     this.name='SettingsApiError'
   }
 }
 async function fetchData<T>(path:string,body?:Record<string,unknown>):Promise<T>{
-  const response=await fetch('/settings/api/v1/'+path,{
+  const response=await authenticatedFetch('/settings/api/v1/'+path,{
     credentials:'same-origin',headers:{Accept:'application/json',...(body?{'Content-Type':'application/json','X-ALOHA-Intent':'configure-workspace'}:{})},
     ...(body?{method:'POST',body:JSON.stringify(body)}:{}),
   })
+  if(isAuthenticationRedirect(response))throw new SettingsApiError(401,'access_required')
   if(!response.ok){
     const payload:unknown=await response.json().catch(()=>null)
     const code=payload&&typeof payload==='object'&&'error' in payload&&typeof payload.error==='string'?payload.error:'http_'+response.status

@@ -25,7 +25,10 @@ describe('ALOHA common settings',()=>{
     expect(fetch.mock.calls[0]?.[0]).toBe('/settings/api/v1/workspace')
     const bind=fetch.mock.calls[1] as [string,RequestInit]
     expect(bind[1].method).toBe('POST')
-    expect(bind[1].headers).toMatchObject({'X-ALOHA-Intent':'configure-workspace'})
+    expect(new Headers(bind[1].headers).get('X-ALOHA-Intent')).toBe('configure-workspace')
+    expect(new Headers(bind[1].headers).get('X-Requested-With')).toBe('XMLHttpRequest')
+    expect(bind[1].redirect).toBe('manual')
+    expect(bind[1].cache).toBe('no-store')
     expect(JSON.parse(String(bind[1].body))).toEqual({intent:'bind',spaceId:'spc_synthetic'})
   })
 })
