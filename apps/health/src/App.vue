@@ -35,6 +35,7 @@ import HealthTimeline from './components/HealthTimeline.vue'
 import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
+import RegimenWork from './components/RegimenWork.vue'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
 import {matchMetricReferenceFilter, metricReferenceState, type MetricReferenceFilter} from './metric-reference-filter'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
@@ -264,6 +265,7 @@ const focusConcerns=computed(()=>liveMode?focusIds.value.map(id=>demo.concerns.f
 const viewRefreshing=ref(false)
 const viewError=ref('')
 const viewUpdatedAt=ref<number|null>(null)
+const regimenRefreshEpoch=ref(0)
 const rebuildRequired=ref(false)
 const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;metricFilter:MetricReferenceFilter;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
 let restoringView=false
@@ -1301,6 +1303,7 @@ async function activateHealthView(force=false,rebuild=false){
 function refreshCurrentView(rebuild=false){
   if(!liveMode||viewBusy.value||scopeChecking.value||sheet.value||saving.value||deleting.value||relationBusy.value)return
   if(!subjectPersonId.value){void initializeLive();return}
+  if(selected.value?.kind==='regimen')regimenRefreshEpoch.value++
   void activateHealthView(true,rebuild)
 }
 function restoreLocation(loc:HealthLocation){
@@ -2195,7 +2198,7 @@ function detailName(kind: HealthKind,record:any) {
                   <button v-if="liveMode&&metricHistoryCursor&&!metricHistoryError&&!metricHistoryRebuild" type="button" class="quiet-button" :disabled="metricHistoryLoading" @click="loadMetricHistory(current.id,true)">{{ metricHistoryLoading?'正在加载…':'加载更早记录' }}</button>
               </section>
             </div>
-            <div v-else class="detail-columns">
+            <div v-else class="detail-columns" :class="{'regimen-detail-layout':selected.kind==='regimen'}">
               <section class="ui-card detail-primary">
                 <div class="card-heading"><h2>记录详情</h2><span v-if="selected.kind==='assessment'" class="status-chip">{{ labelFrom(assessmentStatuses,current.status) }}</span><span v-else-if="selected.kind==='regimen'" class="status-chip">{{ labelFrom(regimenStatuses,current.status) }}</span></div>
                 <template v-if="selected.kind==='observation'">
@@ -2212,7 +2215,12 @@ function detailName(kind: HealthKind,record:any) {
                 <template v-else-if="selected.kind==='regimen'"><p class="body-copy">{{ current.instructions }}</p><dl class="detail-fields"><div><dt>方案类型</dt><dd>{{ labelFrom(regimenTypes,current.regimenType) }}</dd></div><div><dt>开始日期</dt><dd>{{ displayDate(current.startDate) }}</dd></div><div><dt>结束日期</dt><dd>{{ displayDate(current.endDate) }}</dd></div><div><dt>来源资料</dt><dd><button v-if="current.sourceDocumentId" class="inline-link" type="button" @click="show('document',current.sourceDocumentId)">{{ nameOfDocument(current.sourceDocumentId) }} <ChevronRight :size="14"/></button><span v-else>未关联</span></dd></div><div v-if="current.sourceNote"><dt>来源说明</dt><dd>{{ current.sourceNote }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
                 <div class="relation-tags" v-if="current.concernIds?.length"><span class="mini-label">相关健康问题</span><button v-for="cid in current.concernIds" :key="cid" type="button" class="relation-pill" @click="show('concern',cid)"><Link2 :size="13"/>{{ nameOfConcern(cid) }}</button></div>
               </section>
-              <section v-if="selected.kind!=='regimen'" class="ui-card"><div class="card-heading"><h2>{{ selected.kind==='assessment'?'判断依据':selected.kind==='document'?'由这份资料整理':'关联资料' }}</h2></div>
+              <RegimenWork v-if="selected.kind==='regimen'&&liveMode&&subjectPersonId"
+                :key="selectedSpaceId+':'+subjectPersonId+':'+current.id" :space-id="selectedSpaceId" :person-id="subjectPersonId"
+                :regimen-id="current.id" :source-id="current.sourceDocumentId||''" :refresh-epoch="regimenRefreshEpoch"
+                :cache="queryState" :coordinator="readCoordinator" :cache-prefix="scopeKey('regimen-work',current.id)"
+                @open-document="show('document',$event)" @denied="optionDenied" @busy="relationBusy=$event"/>
+              <section v-else-if="selected.kind!=='regimen'" class="ui-card"><div class="card-heading"><h2>{{ selected.kind==='assessment'?'判断依据':selected.kind==='document'?'由这份资料整理':'关联资料' }}</h2></div>
                 <template v-if="selected.kind==='document'">
                   <button v-if="liveMode&&documentRelatedState==='idle'" type="button" class="quiet-button" @click="loadDocumentRelated(current.id)">加载从这份资料整理的测量</button>
                   <HealthSkeleton v-if="liveMode&&documentRelatedState==='loading'" label="正在查询关联测量" :rows="3"/>
