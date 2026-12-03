@@ -271,10 +271,26 @@ export async function uploadHealthContent(spaceId:string,model:HealthContentMode
   if(!result?.data?.id)throw Error('附件保存响应无效')
   return result.data
 }
-export async function downloadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry):Promise<void>{
-  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id)+'/download',{credentials:'same-origin',cache:'no-store'})
+export async function readHealthContentFile(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,signal?:AbortSignal):Promise<HealthDocumentFile>{
+  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id)+'/download',{credentials:'same-origin',cache:'no-store',signal})
   if(isAuthenticationRedirect(response))throw new HealthApiError(401,null)
   if(!response.ok)throw new HealthApiError(response.status,null)
+  if(!response.body)throw Error('附件为空')
+  const reader=response.body.getReader(),chunks:BlobPart[]=[]
+  let size=0
+  try{
+    while(true){
+      const {done,value}=await reader.read()
+      if(done)break
+      size+=value.byteLength
+      if(size>HEALTH_PREVIEW_MAX_BYTES){await reader.cancel();throw Error('附件超过 15 MB')}
+      chunks.push(new Uint8Array(value))
+    }
+  }finally{reader.releaseLock()}
+  if(!size)throw Error('附件为空')
   const name=typeof entry.value==='object'&&'name' in entry.value?entry.value.name:'attachment'
-  saveHealthDocument({blob:await response.blob(),name})
+  return {blob:new Blob(chunks,{type:'application/octet-stream'}),name}
+}
+export async function downloadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,signal?:AbortSignal):Promise<void>{
+  saveHealthDocument(await readHealthContentFile(spaceId,model,recordId,entry,signal))
 }

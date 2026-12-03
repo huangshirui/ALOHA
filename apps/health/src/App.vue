@@ -17,7 +17,7 @@ import { createHealthRecord, deleteHealthRecord, deleteConcernPresentation,
   getHealthSnapshot as apiSnapshot, getHealthPage as apiPage, getMetricSummaries as apiSummaries, getSelectedHealthRecords as apiSelected, getOwnSpacePerson, HealthApiError, updateHealthRecord, uploadHealthDocument,
   listConcernRelations as apiRelations,linkConcernRecord,unlinkConcernRecord,
   type FileUploadProgress,
-  type HealthRecord, type HealthSnapshot, type HealthModelKey } from './health-api'
+  type HealthRecord, type HealthSnapshot, type HealthModelKey, type HealthContentModel } from './health-api'
 import { decodeHealthRecord, emptyHealthData, encodeHealthFields, healthKinds, healthModelKey } from './health-live'
 import {METRIC_PAGE_SIZE} from './health-page-query'
 import {HealthQueryState,HealthReadCoordinator,HealthViewState,HEALTH_STALE_MS,HEALTH_SCOPE_RECHECK_MS,HEALTH_REFRESH_PAGES,rebuildCursorWindow,type QueryKey,type QueryTag} from './health-query-state'
@@ -37,6 +37,7 @@ import HealthReadStatus from './components/HealthReadStatus.vue'
 import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthMetricRow from './components/HealthMetricRow.vue'
+import RecordContent from './components/RecordContent.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
@@ -141,6 +142,9 @@ const uploadFile=shallowRef<File|null>(null)
  */
 const metricPickerOpen=ref(false)
 const presetObservationMetric=ref('')
+const contentPending=ref(false)
+const contentRefresh=ref(0)
+const contentModel=computed<HealthContentModel|null>(()=>selected.value?.kind==='event'?'health_event':selected.value?.kind==='regimen'?'health_regimen':selected.value?.kind==='assessment'?'health_assessment':null)
 const metricSearch=ref('')
 const quickMetricOpen=ref(false)
 const quickMetricSaving=ref(false)
@@ -957,7 +961,7 @@ function onHealthVisibility(){
 }
 function refreshStaleVisibleView(){
   if(liveMode&&document.visibilityState==='visible'&&liveStatus.value==='error'&&liveRecovery.value==='network'){void initializeLive();return}
-  if(liveMode&&document.visibilityState==='visible'&&activeTab.value==='body'&&!viewBusy.value&&!scopeChecking.value&&!sheet.value&&!saving.value&&!deleting.value&&liveStatus.value==='ready'&&subjectPersonId.value&&viewUpdatedAt.value!==null&&Date.now()-viewUpdatedAt.value>=HEALTH_STALE_MS)void activateHealthView()
+  if(liveMode&&document.visibilityState==='visible'&&activeTab.value==='body'&&!viewBusy.value&&!scopeChecking.value&&!sheet.value&&!saving.value&&!deleting.value&&!contentPending.value&&liveStatus.value==='ready'&&subjectPersonId.value&&viewUpdatedAt.value!==null&&Date.now()-viewUpdatedAt.value>=HEALTH_STALE_MS)void activateHealthView()
 }
 onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onHealthVisibility);window.removeEventListener('online',refreshStaleVisibleView);readCoordinator.clear();queryState.clear();viewStates.clear()})
 onMounted(()=>{
@@ -1227,7 +1231,8 @@ async function activateHealthView(force=false,rebuild=false){
   if(record?.kind==='document'&&selected.value?.kind==='document'&&selected.value.id===record.id&&current.value&&documentRelatedActivated.value)await loadDocumentRelated(record.id,force)
 }
 function refreshCurrentView(rebuild=false){
-  if(!liveMode||viewBusy.value||scopeChecking.value||sheet.value||saving.value||deleting.value||relationBusy.value)return
+  if(!liveMode||viewBusy.value||scopeChecking.value||sheet.value||saving.value||deleting.value||relationBusy.value||contentPending.value)return
+  contentRefresh.value++
   if(!subjectPersonId.value){void initializeLive();return}
   void activateHealthView(true,rebuild)
 }
@@ -1238,7 +1243,10 @@ function restoreLocation(loc:HealthLocation){
   void activateHealthView()
   void nextTick(()=>{if(key===JSON.stringify(locationKey()))window.scrollTo({top:scroll,behavior:'auto'})})
 }
-function navigationBlocked(){return scopeChecking.value||saving.value||deleting.value||quickMetricSaving.value||relationBusy.value}
+function navigationBlocked(){
+  if(contentPending.value){notice.value='补充内容尚未保存，请先完成保存或放弃修改。';return true}
+  return scopeChecking.value||saving.value||deleting.value||quickMetricSaving.value||relationBusy.value
+}
 function navigate(tab:Tab){
   if(navigationBlocked())return
   const target=tab==='home'?'body':tab
@@ -1434,7 +1442,7 @@ async function metricNameExists(name:string,exceptId=''){
   throw Error('同名指标查询未完成，请缩小名称范围后重试')
 }
 function openEditor(kind: HealthKind,id='',presetConcernId='',presetMetricId='') {
-  if(saving.value||deleting.value)return
+  if(saving.value||deleting.value||contentPending.value)return
   const record=id ? getList(kind).find(r=>r.id===id) : null
   if (id && !record) {notice.value='这条记录已不存在，请刷新后重试。';return}
   if(liveMode&&kind==='regimen'&&record?.legacyRecurrence){notice.value='此方案仍使用旧周期规则，请先完成任务计划迁移。';return}
@@ -2189,6 +2197,11 @@ function detailName(kind: HealthKind,record:any) {
                 <template v-else-if="selected.kind==='regimen'&&current.sourceDocumentId"><button class="row-link" type="button" @click="show('document',current.sourceDocumentId)"><span class="list-icon"><FileText :size="18"/></span><span class="row-main"><b>{{ nameOfDocument(current.sourceDocumentId) }}</b><small>方案来源</small></span><ChevronRight :size="17"/></button></template>
                 <p v-else-if="selected.kind!=='assessment'&&selected.kind!=='document'" class="empty-inline">这里会显示与当前记录有关的资料和记录。</p>
               </section>
+              <RecordContent v-if="liveMode&&contentModel&&selectedSpaceId&&subjectPersonId"
+                :key="JSON.stringify([selectedSpaceId,subjectPersonId,contentModel,current.id])"
+                :space-id="selectedSpaceId" :model="contentModel" :record-id="current.id"
+                :disabled="!!sheet||saving||deleting" :refresh-token="contentRefresh"
+                @pending="contentPending=$event" @denied="optionDenied($event)"/>
             </div>
           </template>
 
