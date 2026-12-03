@@ -240,6 +240,28 @@ export async function downloadHealthDocument(spaceId:string,recordId:string):Pro
   saveHealthDocument(await readHealthDocument(spaceId,recordId))
 }
 
+/** Regimen-scoped work: the BFF derives subject and own Person, never the client. */
+export type RegimenTask={id:string;version:number;name:string;description?:string|null;dueDate:string|null;
+  status:'pending'|'completed'|'cancelled';completedAt?:string|null;recurrenceOccurrenceId?:string|null}
+export type RegimenPlan={id:string;version:number;name:string;description?:string|null;firstDueDate:string;endDate?:string|null;
+  status:'active'|'paused'|'retired';recurrence:Record<string,unknown>}
+export type RegimenDocument={id:string;documentId:string;title:string;issuedDate?:string|null}
+export type RegimenWorkPage<T>={personId:string;items:T[];nextCursor:string|null}
+const regimenPath=(spaceId:string,regimenId:string,kind:'tasks'|'plans'|'documents')=>
+  '/spaces/'+encodeURIComponent(spaceId)+'/regimens/'+encodeURIComponent(regimenId)+'/'+kind
+export const listRegimenWork=<T>(spaceId:string,regimenId:string,kind:'tasks'|'plans'|'documents',params:URLSearchParams,signal?:AbortSignal)=>
+  api<RegimenWorkPage<T>>(regimenPath(spaceId,regimenId,kind)+'?'+params,{signal,cache:'no-store'})
+export const createRegimenWork=(spaceId:string,regimenId:string,kind:'tasks'|'plans',fields:Record<string,unknown>)=>
+  api<RegimenTask|RegimenPlan>(regimenPath(spaceId,regimenId,kind),{method:'POST',body:JSON.stringify(fields)})
+export const editRegimenWork=(spaceId:string,regimenId:string,kind:'tasks'|'plans',id:string,fields:Record<string,unknown>)=>
+  api<RegimenTask|RegimenPlan>(regimenPath(spaceId,regimenId,kind)+'/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(fields)})
+export const actOnRegimenTask=(spaceId:string,regimenId:string,id:string,version:number,action:'complete'|'cancel'|'reopen')=>
+  api<RegimenTask>(regimenPath(spaceId,regimenId,'tasks')+'/'+encodeURIComponent(id)+'/actions/'+action,{method:'POST',body:JSON.stringify({version})})
+export const linkRegimenDocument=(spaceId:string,regimenId:string,targetId:string)=>
+  api<RegimenDocument>(regimenPath(spaceId,regimenId,'documents'),{method:'POST',body:JSON.stringify({targetId})})
+export const unlinkRegimenDocument=(spaceId:string,regimenId:string,id:string)=>
+  api<void>(regimenPath(spaceId,regimenId,'documents')+'/'+encodeURIComponent(id),{method:'DELETE',body:'{}'})
+
 
 /** Content is a parent-owned, independently versioned child resource. */
 export type HealthContentModel='health_event'|'health_regimen'|'health_assessment'
@@ -294,3 +316,6 @@ export async function readHealthContentFile(spaceId:string,model:HealthContentMo
 export async function downloadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,signal?:AbortSignal):Promise<void>{
   saveHealthDocument(await readHealthContentFile(spaceId,model,recordId,entry,signal))
 }
+
+export const actOnRegimenPlan=(spaceId:string,regimenId:string,id:string,version:number,action:'pause'|'resume'|'retire')=>
+  api<RegimenPlan>(regimenPath(spaceId,regimenId,'plans')+'/'+encodeURIComponent(id)+'/actions/'+action,{method:'POST',body:JSON.stringify({version})})

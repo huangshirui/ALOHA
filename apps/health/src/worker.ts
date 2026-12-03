@@ -9,6 +9,7 @@ import { readHealthSession, makeHealthSessionCookie, signedTokenSubject, clearHe
 import { healthSnapshotQuery, snapshotModelKeys, type SnapshotModelKey } from './health-snapshot-query'
 import {healthPageQuery,isPageModel,summaryMetricIds,metricSummaryQuery,type PageModel} from './health-page-query'
 import { concernRelationInput, concernTargetModels, isConcernRelation, isConcernTargetKind } from './health-concern-relations'
+import {regimenWorkRoute,regimenSubject,ownedWork,workModel,workQuery,workWrite,type RegimenWorkKind} from './health-regimen-work'
 export { HealthPresentationState } from './health-presentation-do'
 
 export interface HealthPresentationNamespace {
@@ -50,10 +51,12 @@ function configuredOrigin(value: string | undefined): string | null {
       url.pathname === '/' && !url.search && !url.hash ? url.origin : null
   } catch { return null }
 }
-type Route = { path: string; modelKey?: string; spaceId?: string; recordId?: string; relationId?: string; contentId?: string }
+type Route = { path: string; modelKey?: string; spaceId?: string; recordId?: string; relationId?: string; contentId?: string; collection?:RegimenWorkKind; itemId?:string; action?:string }
 const contentModels=new Set(['health_event','health_regimen','health_assessment'])
 function routeFor(url: URL, method: string): Route | null {
   const p = url.pathname
+  const work=regimenWorkRoute(p,method)
+  if(work)return work
   if(p==='/health/api/v1/profile'&&method==='GET')return {path:'@profile'}
   if(p==='/health/api/v1/profile/avatar'&&method==='GET')return {path:'@profile-avatar'}
   if(p==='/health/api/v1/workspace'&&method==='GET')return {path:'@workspace'}
@@ -697,6 +700,109 @@ async function handleConcernRelations(
   if(!removed.ok)return proxyResponse(removed)
   return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}})
 }
+/** Regimen-local operations. The verified user's own regimen and exact
+ * subject reference form an additional product boundary; Core still checks
+ * current Application, Space, model, policy and optimistic version. */
+async function handleRegimenWork(request:Request,fetchImpl:Fetcher,core:string,bearer:string,route:Route,userId:string|null):Promise<Response>{
+  const spaceId=route.spaceId!,regimenId=route.recordId!,collection=route.collection!
+  const base='/api/v1/spaces/'+spaceId
+  const [scope,regimen]=await Promise.all([
+    resolveOwnIdentity(fetchImpl,core,bearer,spaceId,userId),
+    getRecord(fetchImpl,core,bearer,base+'/models/health_regimen/records/'+regimenId),
+  ])
+  if(scope instanceof Response)return scope
+  if(regimen instanceof Response)return regimen
+  if(regimen.id!==regimenId||regimen.subjectPersonId!==scope.personId)return json('regimen_not_owned',403)
+  if(regimen.recurrence&&collection!=='documents'&&request.method!=='GET')return json('legacy_regimen_recurrence',409)
+  const headers={Authorization:'Bearer '+bearer,Accept:'application/json'}
+  const params=new URL(request.url).searchParams
+  const reply=(data:unknown)=>Response.json({data},{headers:{'Cache-Control':'private, no-store'}})
+  let body:unknown
+  if(request.method!=='GET'){
+    if(params.size)return json('invalid_work_query',422)
+    if(!request.headers.get('Content-Type')?.includes('application/json')||
+      Number(request.headers.get('Content-Length')??0)>16000)return json('invalid_work_request',415)
+    const raw=await request.text()
+    if(raw.length>16000)return json('payload_too_large',413)
+    try{body=JSON.parse(raw)}catch{return json('invalid_json',400)}
+  }
+  if(collection==='documents'){
+    const path=base+'/semantic-relations'
+    const validEdge=(e:unknown):e is JsonObject=>object(e)&&typeof e.id==='string'&&e.predicate==='relates_to'&&
+      object(e.source)&&e.source.kind==='record'&&e.source.modelKey==='health_regimen'&&e.source.recordId===regimenId&&
+      object(e.target)&&e.target.kind==='record'&&e.target.modelKey==='health_document'&&typeof e.target.recordId==='string'
+    if(request.method==='GET'){
+      if([...params.keys()].some(k=>k!=='cursor'||params.getAll(k).length!==1))return json('invalid_work_query',422)
+      const cursor=params.get('cursor')
+      if(cursor!==null&&(!cursor||cursor.length>4096))return json('invalid_work_query',422)
+      const query=new URLSearchParams({sourceModelKey:'health_regimen',sourceRecordId:regimenId,targetModelKey:'health_document',predicate:'relates_to',hydrate:'target',limit:'40'})
+      if(cursor)query.set('cursor',cursor)
+      const response=await send(fetchImpl,core+path+'?'+query,{method:'GET',headers})
+      if(!response.ok)return proxyResponse(response)
+      const p:unknown=await response.json().catch(()=>null)
+      if(!object(p)||!object(p.data)||!Array.isArray(p.data.items)||p.data.items.length>40||
+        !(p.data.nextCursor===null||typeof p.data.nextCursor==='string'))return json('invalid_relation_response',502)
+      const items:unknown[]=[]
+      for(const edge of p.data.items){
+        if(!validEdge(edge)||!object(edge.target)||!object(edge.targetRecord)||edge.targetRecord.id!==edge.target.recordId)
+          return json('invalid_relation_response',502)
+        if(edge.targetRecord.subjectPersonId!==scope.personId)continue
+        items.push({id:edge.id,documentId:edge.target.recordId,title:edge.targetRecord.title,issuedDate:edge.targetRecord.issuedDate})
+      }
+      return reply({personId:scope.personId,items,nextCursor:p.data.nextCursor})
+    }
+    if(request.method==='POST'){
+      if(!object(body)||Object.keys(body).some(k=>k!=='targetId')||typeof body.targetId!=='string'||!recordPattern.test(body.targetId))
+        return json('invalid_relation_target',422)
+      const target=await getRecord(fetchImpl,core,bearer,base+'/models/health_document/records/'+body.targetId)
+      if(target instanceof Response)return target
+      if(target.id!==body.targetId||target.subjectPersonId!==scope.personId)return json('relation_target_not_owned',403)
+      const response=await send(fetchImpl,core+path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},
+        body:JSON.stringify({source:regimenSubject(regimenId),predicate:'relates_to',target:{kind:'record',modelKey:'health_document',recordId:body.targetId}})})
+      if(!response.ok)return proxyResponse(response)
+      const p:unknown=await response.json().catch(()=>null)
+      if(!object(p)||!validEdge(p.data)||!object(p.data.target)||p.data.target.recordId!==body.targetId)return json('invalid_relation_response',502)
+      return reply({id:p.data.id,documentId:body.targetId,title:target.title,issuedDate:target.issuedDate})
+    }
+    const detail=await send(fetchImpl,core+path+'/'+route.itemId+'?hydrate=target',{method:'GET',headers})
+    if(!detail.ok)return proxyResponse(detail)
+    const p:unknown=await detail.json().catch(()=>null)
+    if(!object(p)||!validEdge(p.data)||p.data.id!==route.itemId||!object(p.data.targetRecord)||
+      p.data.targetRecord.subjectPersonId!==scope.personId)return json('relation_not_in_regimen',404)
+    const response=await send(fetchImpl,core+path+'/'+route.itemId,{method:'DELETE',headers})
+    if(!response.ok)return proxyResponse(response)
+    return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}})
+  }
+  const model=workModel(collection),path=base+'/models/'+model+'/records'
+  if(request.method==='GET'){
+    let query:ReturnType<typeof workQuery>
+    try{query=workQuery(collection,regimenId,params)}catch{return json('invalid_work_query',422)}
+    const response=await send(fetchImpl,core+path+'/query',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(query)})
+    if(!response.ok)return proxyResponse(response)
+    const p:unknown=await response.json().catch(()=>null)
+    if(!object(p)||!object(p.data)||!Array.isArray(p.data.items)||p.data.items.length>query.page.limit||
+      !(p.data.nextCursor===null||typeof p.data.nextCursor==='string')||!p.data.items.every(row=>ownedWork(row,regimenId)))
+      return json('invalid_work_response',502)
+    return reply({personId:scope.personId,items:p.data.items,nextCursor:p.data.nextCursor})
+  }
+  let fields:ReturnType<typeof workWrite>
+  try{fields=workWrite(collection,regimenId,scope.personId,body,!!route.itemId,route.action)}catch{return json('invalid_work_request',422)}
+  let target=path
+  if(route.itemId){
+    target+='/'+route.itemId
+    const previous=await getRecord(fetchImpl,core,bearer,target)
+    if(previous instanceof Response)return previous
+    if(!ownedWork(previous,regimenId)||previous.id!==route.itemId)return json('work_not_in_regimen',404)
+    if(!object(body)||previous.version!==body.version)return json('version_conflict',409)
+    if(route.action)target+='/actions/'+route.action
+  }
+  const response=await send(fetchImpl,core+target,{method:request.method,headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(fields)})
+  if(!response.ok)return proxyResponse(response)
+  const p:unknown=await response.json().catch(()=>null)
+  if(!object(p)||!ownedWork(p.data,regimenId))return json('invalid_work_response',502)
+  return reply(p.data)
+}
+
 /** Named Previews cannot bind to one another. Use only the explicitly configured
  * same-account named Settings Preview URL; never send credentials to request-selected
  * destinations, redirects or a production endpoint. No fallback in either direction.
@@ -788,6 +894,7 @@ export async function handleHealthApi(
     }),session.cookie)
   }
   if(route.path.startsWith('@content-'))return withSessionCookie(await handleHealthContent(request,fetchImpl,core,bearer,route,userId),session.cookie)
+  if(route.path==='@regimen-work')return withSessionCookie(await handleRegimenWork(request,fetchImpl,core,bearer,route,userId),session.cookie)
   if(route.path==='@concern-relations')return withSessionCookie(
     await handleConcernRelations(request,fetchImpl,core,bearer,route,userId),session.cookie)
   if(route.path==='@selected-records')return withSessionCookie(
