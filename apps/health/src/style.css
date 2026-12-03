@@ -599,24 +599,13 @@
 /* The metric name may wrap on mobile, but its value, unit and status arrow stay together. */
 .concern-observation-title {display:flex;align-items:center;flex-wrap:wrap;gap:.3rem;min-width:0;}
 
-/* Search and reference status refine the same metric list. */
-.metric-reference-filters {
- display:flex;align-items:center;gap:.3rem;flex-wrap:wrap;padding:.4rem .15rem .75rem;
- border-bottom:1px solid var(--health-border-soft);margin-bottom:.25rem;
-}
-.metric-reference-filters button {
- display:inline-flex;align-items:center;gap:.4rem;min-height:2.3rem;
- padding:.45rem .72rem;border:1px solid transparent;
- border-radius:var(--health-radius-pill);background:transparent;
- color:var(--health-muted);font-size:var(--health-type-label);font-weight:570;
-}
-.metric-reference-filters button.active {
- background:var(--health-brand-subtle);color:var(--health-brand-strong);
- border-color:color-mix(in srgb,var(--health-brand) 20%,var(--health-border));
-}
-.metric-reference-filters button small {font-size:var(--health-type-caption);font-variant-numeric:tabular-nums;color:inherit;opacity:.78}
-.metric-reference-filters button:hover:not(.active) {background:var(--health-surface-secondary);color:var(--health-ink)}
-.metric-reference-filters button:focus-visible {outline:2px solid var(--health-brand);outline-offset:2px}
+/* Health local filter primitive: retain the timeline's neutral selected surface. */
+.health-filter-bar {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;min-width:0;}
+.health-filter-bar button {display:inline-flex;align-items:center;gap:.35rem;min-height:var(--aloha-control-sm);border:1px solid transparent;border-radius:var(--health-radius-pill);padding:.42rem .8rem;background:transparent;color:var(--health-muted);font-size:var(--health-type-label);font-weight:570;white-space:nowrap;}
+.health-filter-bar button.active {border-color:var(--health-border);background:var(--health-surface);color:var(--health-brand-strong);font-weight:700;}
+.health-filter-bar button:hover:not(.active):not(:disabled) {background:var(--health-surface-secondary);color:var(--health-ink);}
+.health-filter-bar button:focus-visible {outline:2px solid var(--health-brand);outline-offset:2px;}
+.health-filter-count {font-size:var(--health-type-caption);color:var(--health-muted);font-variant-numeric:tabular-nums;}
 .metric-reference-empty {padding:1.2rem .65rem}
 
 /* Health live mutations must acknowledge the click immediately, before slow network saves. */
@@ -711,9 +700,6 @@
 .health-query-status [role=alert]{color:var(--health-danger)}
 
 /* Metric recency and comparison evidence; keep record navigation separate from the evidence action. */
-.metric-sort-toolbar {display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin:0 0 .5rem;}
-.metric-sort-field {display:flex;align-items:center;gap:.4rem;color:var(--health-muted);font-size:var(--health-type-caption);margin-inline-start:auto;}
-.metric-sort-field select {max-width:100%;font:inherit;color:var(--health-ink);background:var(--health-surface);border:1px solid var(--health-border-soft);border-radius:.5rem;padding:.35rem .5rem;}
 .metric-list-row {gap:.4rem;}
 .metric-row-open {display:flex;align-items:center;gap:.9rem;flex:1;min-width:0;text-align:left;background:none;border:0;padding:0;color:inherit;cursor:pointer;}
 .metric-row-open:focus-visible,.metric-row-chevron:focus-visible {outline:2px solid var(--health-brand);outline-offset:3px;border-radius:.35rem;}
@@ -722,3 +708,20 @@
 .metric-row-reading small {color:var(--health-muted);font-size:var(--health-type-caption);font-variant-numeric:tabular-nums;white-space:nowrap;}
 .metric-row-chevron {display:flex;align-items:center;justify-content:center;flex:none;background:none;color:inherit;border:0;padding:0;cursor:pointer;}
 @media (max-width:600px){.metric-row-open{gap:.5rem}.metric-list-row{gap:.25rem}.metric-row-reading{max-width:42%}}
+
+/* Keep routine read status in the subnavigation row; only errors can expand. */
+.health-shell .body-nav-status {display:flex;align-items:center;gap:.5rem 1rem;flex-wrap:wrap;border-bottom:1px solid var(--health-border);margin-bottom:var(--health-space-3);}
+.health-shell .body-nav-status .sub-navigation {flex:1 1 auto;min-width:0;border-bottom:0;margin-bottom:0;}
+.body-read-status {flex:0 1 auto;min-width:0;margin-inline-start:auto;color:var(--health-muted);font-size:var(--health-type-caption);line-height:1.4;overflow-wrap:anywhere;}
+.body-read-status [role=alert] {color:var(--health-danger);}
+.health-shell .body-list-toolbar {flex-wrap:wrap;gap:.45rem .75rem;}
+.body-list-toolbar .search-field {flex:1 1 12rem;min-width:0;}
+.body-list-toolbar .health-filter-bar {flex:0 1 auto;margin-inline-start:auto;}
+@media(max-width:47.999rem){
+  .health-shell .body-nav-status {gap:0 .5rem;margin-bottom:var(--health-space-3);}
+  .health-shell .body-nav-status .sub-navigation {flex:1 1 100%;}
+  .body-read-status:not(:empty) {padding-block:0 .3rem;}
+  .body-list-toolbar .search-field {flex:1 1 100%;}
+  .body-list-toolbar .health-filter-bar {margin-inline-start:0;gap:.2rem;}
+  .health-filter-bar button {padding:.42rem .65rem;}
+}
