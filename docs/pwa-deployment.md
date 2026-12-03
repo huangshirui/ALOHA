@@ -241,3 +241,6 @@ Before binding a surface to `aloha.aisr.online/<surface>/*`:
 - no live secrets or private user data are browser-bundled or committed.
 
 Assistant additionally requires its LifeSpace-dependent migration/cutover decision before moving from `/` to `/assistant/`.
+
+## Temporary Assistant Lite (experiment branch)
+Use exact `/lite` and `/lite/*` Worker routes for the Dynamic Application Host, not a separate hostname or a replacement root domain. Existing ALOHA Access admission and registered audience remain shared. All Lite assets, API and operator endpoints are scoped to `/lite/`. No Lite PWA registration; root service worker must not intercept Lite navigation with an app shell, and must not cache HTML or APIs. Verify anonymous denial and existing Assistant/Health/Settings access, including a browser with the old root service worker, before acceptance. Only trusted first-party frontend code may share the origin. Do not revoke the shared audience or alter peer routes when retiring Lite.

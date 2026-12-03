@@ -1,6 +1,6 @@
 import {RpcTarget} from 'cloudflare:workers';
 import {authorize,executeAuthorized} from '../../apps/assistant-lite/handler.mjs';
-import {APP_ID,PROFILE,fail,boundedText,validatePackage,versionOf,runnerName,routeFor,oneShot,sanitizeResponse} from './contract.mjs';
+import {APP_ID,PROFILE,fail,boundedText,validatePackage,versionOf,runnerName,routeFor,oneShot,sanitizeResponse,mountPath,mountedRequest} from './contract.mjs';
 class RequestCapability extends RpcTarget{
  #grant;
  constructor(req,scope){super();this.#grant=oneShot(()=>executeAuthorized(req,scope))}
@@ -15,8 +15,17 @@ function isAdmin(req,env,scope){
 }
 export default {
  async fetch(req,env){
-  const u=new URL(req.url),kind=routeFor(u.pathname,req.method);
+  const external=new URL(req.url),mount=mountPath(external.pathname);
+  if(!mount)return fail('not_found',404);
+  if(mount.redirect){
+   if(!['GET','HEAD'].includes(req.method))return fail('method_not_allowed',405);
+   return new Response(null,{status:308,headers:{Location:'/lite/','Cache-Control':'no-store'}});
+  }
+  const kind=routeFor(mount.path,req.method);
   if(!kind)return fail('not_found',404);
+  // Preserve the verified request headers, query and body; strip only our mount prefix.
+  req=mountedRequest(req,mount.path);
+  const u=new URL(req.url);
   if(req.method!=='GET'&&req.method!=='HEAD'&&req.headers.get('Origin')!==u.origin)return fail('origin_forbidden',403);
   try{
    const scope=await authorize(req,env);

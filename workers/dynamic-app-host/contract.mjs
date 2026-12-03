@@ -1,3 +1,4 @@
+export const LITE_BASE='/lite/';
 export const APP_ID='assistant-lite';
 export const PROFILE='assistant-lite.v1';
 export const assets=['/','/index.html','/app.js','/style.css','/tokens.css'];
@@ -15,6 +16,16 @@ export function validatePackage(p){
 }
 export async function versionOf(p){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(validatePackage(p))));return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('')}
 export function runnerName(scope){if(!/^usr_[A-Za-z0-9_-]+$/.test(scope.userId)||!/^spc_[A-Za-z0-9_-]+$/.test(scope.spaceId)||!/^per_[A-Za-z0-9_-]+$/.test(scope.person))throw Error('scope');return APP_ID+':'+scope.userId+':'+scope.spaceId+':'+scope.person}
+// External mount is exact; internal package and business API paths remain root-relative.
+export function mountPath(path){
+ if(path==='/lite')return {redirect:true};
+ if(!path.startsWith(LITE_BASE))return null;
+ return {path:path.slice(LITE_BASE.length-1)};
+}
+export function mountedRequest(req,path){
+ const u=new URL(req.url);u.pathname=path;
+ return new Request(u,req);
+}
 export function routeFor(path,method){
  if(assets.includes(path)&&['GET','HEAD'].includes(method))return 'asset';
  if(path.startsWith('/api/')&&['GET','POST','PATCH','DELETE'].includes(method))return 'api';
