@@ -84,3 +84,8 @@ export function formatReferenceRange(range:ReferenceBounds,unit:string):string {
  if(high!==null)return '≤ '+high+suffix
  return '未设置'
 }
+
+/** Describe the exact interval used by compareReference, never a different default. */
+export function referenceBasisLabel(comparison:ReferenceComparison):string {
+  return (comparison.source==='observation'?'本次参考范围':'指标默认参考范围')+' '+formatReferenceRange(comparison.range,comparison.unit)
+}
