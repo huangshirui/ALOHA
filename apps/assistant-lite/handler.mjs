@@ -24,10 +24,11 @@ export async function handle(req,env,fetcher=fetch,tokens=''){
     headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     return new Response(a.body,{status:a.status,headers});
   }
-  const route=/^\/api\/(event|task)(?:\/([A-Za-z][A-Za-z0-9_-]{2,127})(?:\/(complete|reopen))?)?$/.exec(u.pathname);
+  const route=/^\/api\/(event|task|activity)(?:\/([A-Za-z][A-Za-z0-9_-]{2,127})(?:\/(complete|reopen|start|reset|cancel))?)?$/.exec(u.pathname);
   if(!route)return fail('not_found',404);
   const [,model,id,action]=route;
-  if(!(method==='GET'&&!id||method==='POST'&&(!id||model==='task'&&action)||method==='PATCH'&&id&&!action))return fail('method_not_allowed',405);
+  const allowedAction=action&&(model==='task'?['complete','reopen'].includes(action):model==='activity'?['start','reset','complete','reopen','cancel'].includes(action):false);
+  if(!(method==='GET'&&!id||method==='POST'&&(!id||allowedAction)||method==='PATCH'&&id&&!action))return fail('method_not_allowed',405);
   if(method!=='GET'&&req.headers.get('Origin')!==u.origin)return fail('origin_forbidden',403);
   const identity=origin(env.LIFESPACE_IDENTITY_BASE_URL),core=origin(env.LIFESPACE_CORE_BASE_URL),credential=env.LIFESPACE_APPLICATION_CREDENTIAL;
   if(!identity||!core||!credential||!env.ALOHA_WORKSPACE)return fail('backend_not_configured',503);
@@ -83,4 +84,4 @@ export async function handle(req,env,fetcher=fetch,tokens=''){
   if(!obj(row)||!isId(row.id))return fail('invalid_core_response',502);
   return json({data:project(model,row)},result.status);
 }
-function project(model,x){return {id:x.id,version:x.version,status:x.status,description:x.description??null,...(model==='event'?{summary:x.summary,when:x.when}:{name:x.name,dueDate:x.dueDate??null})}}
+function project(model,x){return {id:x.id,version:x.version,status:x.status,description:x.description??null,...(model==='event'?{summary:x.summary,when:x.when}:model==='activity'?{name:x.name,startDate:x.startDate??null,endDate:x.endDate??null}:{name:x.name,dueDate:x.dueDate??null})}}

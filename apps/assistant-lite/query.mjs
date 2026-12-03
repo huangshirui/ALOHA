@@ -1,9 +1,9 @@
 export const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s+'T00:00:00Z')) && new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 export const isId = s => typeof s==='string' && /^[A-Za-z][A-Za-z0-9_-]{2,127}$/.test(s);
-export const ownField = model => model==='event'?'attendeePersonIds':'assigneePersonIds';
+export const ownField = model => model==='task'?'assigneePersonIds':'attendeePersonIds';
 export function query(model,person,params){
-  if(!['event','task'].includes(model)||!/^per_[A-Za-z0-9_-]+$/.test(person))throw Error('scope');
-  const allowed=model==='event'?['from','to','timezone','cursor']:['status','due','cursor'];
+  if(!['event','task','activity'].includes(model)||!/^per_[A-Za-z0-9_-]+$/.test(person))throw Error('scope');
+  const allowed=model==='event'?['from','to','timezone','cursor']:model==='activity'?['status','cursor']:['status','due','cursor'];
   if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1))throw Error('params');
   const cursor=params.get('cursor'); if(cursor!==null&&(!cursor||cursor.length>4096))throw Error('cursor');
   const predicates=[{field:ownField(model),op:'contains',value:person}];
@@ -14,6 +14,11 @@ export function query(model,person,params){
     new Intl.DateTimeFormat('en',{timeZone:timezone});
     predicates.push({field:'status',op:'eq',value:'active'},{field:'when',op:'overlaps',value:{kind:'local_date_window',startDate:from,endDateExclusive:to,timezone}});
     context={viewingTimezone:timezone};field='when';
+  }else if(model==='activity'){
+    const status=params.get('status')??'open';
+    if(!['open','planned','active','completed','cancelled'].includes(status))throw Error('activity filter');
+    predicates.push(status==='open'?{or:['planned','active'].map(value=>({field:'status',op:'eq',value}))}:{field:'status',op:'eq',value:status});
+    field='startDate';
   }else{
     const status=params.get('status')??'pending',due=params.get('due');
     if(!['pending','completed'].includes(status)||(due!==null&&!isDate(due)))throw Error('task filter');
@@ -24,12 +29,12 @@ export function query(model,person,params){
   return {filter:{and:predicates},...(context?{context}:{}),sort:[{field,direction:'asc'}],page:{limit:30,cursor}};
 }
 export function recordInput(model,body,person,editing=false){
-  if(!body||typeof body!=='object'||Array.isArray(body))throw Error('body');
-  const allowed=model==='event'?['summary','description','when']:['name','description','dueDate'];
+  if(!['event','task','activity'].includes(model)||!body||typeof body!=='object'||Array.isArray(body))throw Error('body');
+  const allowed=model==='event'?['summary','description','when']:model==='activity'?['name','description','startDate','endDate']:['name','description','dueDate'];
   if(editing)allowed.push('version');
   if(Object.keys(body).some(k=>!allowed.includes(k)))throw Error('field');
   const key=model==='event'?'summary':'name',name=body[key];
-  if(typeof name!=='string'||!name.trim()||name.trim().length>100)throw Error('name');
+  if(typeof name!=='string'||!name.trim()||name.trim().length>(model==='activity'?150:100))throw Error('name');
   if(body.description!==null&&body.description!==undefined&&(typeof body.description!=='string'||body.description.length>5000))throw Error('description');
   const out={[key]:name.trim(),description:body.description??null};
   if(model==='event'){
@@ -39,6 +44,10 @@ export function recordInput(model,body,person,editing=false){
     const valid=w.kind==='date'?isDate:w.kind==='instant'?instant:()=>false;
     if(!valid(w.start)||!valid(w.endExclusive)||w.start>=w.endExclusive)throw Error('when');
     out.when=w;
+  }else if(model==='activity'){
+    const start=body.startDate??null,end=body.endDate??null;
+    if((start!==null&&!isDate(start))||(end!==null&&!isDate(end))||(start&&end&&start>end))throw Error('activity dates');
+    out.startDate=start;out.endDate=end;
   }else{
     if(body.dueDate!==null&&body.dueDate!==undefined&&!isDate(body.dueDate))throw Error('due');
     out.dueDate=body.dueDate??null;
