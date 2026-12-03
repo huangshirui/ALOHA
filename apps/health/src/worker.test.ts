@@ -828,6 +828,18 @@ describe('Health Content BFF / fixed parent-owned routes',()=>{
     expect((await handleHealthApi(make(prefix.replace('health_event','health_metric')),env,f)).status).toBe(404)
     expect((await handleHealthApi(make(prefix+'/anything','POST',{}),env,f)).status).toBe(404)
   })
+  it('validates attachment MIME before creating a parent-bound upload session',async()=>{
+    for(const [mime,valid] of [['image/png',true],['application/vnd.example+json',true],['application/x-invalid; charset=utf-8',false],['image/a\\b',false]] as const){
+      const {f,calls}=mock()
+      const form=new FormData()
+      form.set('file',new File(['synthetic'], 'sample.bin',{type:mime}))
+      const req=new Request(prefix+'/upload',{method:'POST',headers:{'Cf-Access-Jwt-Assertion':jwt,'Origin':'https://health.example.com'},body:form})
+      const response=await handleHealthApi(req,env,f)
+      // The synthetic Core mock does not issue a real signed upload session.
+      expect(response.status).toBe(valid?502:415)
+      expect(calls.some(c=>c.path===parent+'/content/file-uploads')).toBe(valid)
+    }
+  })
   it('does not turn Core denial into an empty list',async()=>{
     const {f}=mock({deny:true})
     expect((await handleHealthApi(make(prefix),env,f)).status).toBe(403)

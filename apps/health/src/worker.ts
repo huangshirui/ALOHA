@@ -310,7 +310,7 @@ async function handleHealthContent(request:Request,fetchImpl:Fetcher,core:string
     const order=rawOrder===null?0:Number(rawOrder)
     if(!Number.isSafeInteger(order)||order<0||order>1_000_000_000||rawTitle!==null&&(typeof rawTitle!=='string'||rawTitle.length>160))return json('invalid_upload_form',400)
     const mime=file.type||'application/octet-stream'
-    if(!/^[a-z0-9!#/** ALOHA-only Durable Object call; instance ID is derived from Core-verified Principal. */^_.+-]+\/[a-z0-9!#/** ALOHA-only Durable Object call; instance ID is derived from Core-verified Principal. */^_.+-]+$/i.test(mime)||mime.length>255)return json('invalid_file_type',415)
+    if(mime.length>255||!/^[a-z0-9!#^_.+-]+\/[a-z0-9!#^_.+-]+$/i.test(mime))return json('invalid_file_type',415)
     const init=await call(base+'/file-uploads','POST',{name:file.name,contentType:mime,size:file.size})
     if(!init.ok)return proxyResponse(init)
     const session=await data(init),upload=session?.upload
