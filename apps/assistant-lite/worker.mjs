@@ -85,4 +85,4 @@ export async function handle(req,env,fetcher=fetch){
   return json({data:project(model,row)},result.status);
 }
 function project(model,x){return {id:x.id,version:x.version,status:x.status,description:x.description??null,...(model==='event'?{summary:x.summary,when:x.when}:{name:x.name,dueDate:x.dueDate??null})}}
-export default {fetch:handle};
+export default {fetch(request,env){return handle(request,env);}};
