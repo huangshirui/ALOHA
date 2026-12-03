@@ -239,3 +239,42 @@ export function saveHealthDocument(file:HealthDocumentFile):void{
 export async function downloadHealthDocument(spaceId:string,recordId:string):Promise<void>{
   saveHealthDocument(await readHealthDocument(spaceId,recordId))
 }
+
+
+/** Content is a parent-owned, independently versioned child resource. */
+export type HealthContentModel='health_event'|'health_regimen'|'health_assessment'
+export type ContentType='text'|'link'|'file'
+export type HealthContentEntry={
+  id:string;type:ContentType;title:string|null;sortOrder:number;version:number;
+  value:string|{url:string}|{fileId:string;name:string;contentType:string;size:number}
+}
+export type HealthContentPage={enabled:boolean;items:HealthContentEntry[];nextCursor:string|null}
+const contentPath=(spaceId:string,model:HealthContentModel,recordId:string)=>
+  recordsPath(spaceId,model)+'/'+encodeURIComponent(recordId)+'/content'
+export const listHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,cursor:string|null,signal?:AbortSignal)=>{
+  const query=new URLSearchParams({limit:'30'})
+  if(cursor)query.set('cursor',cursor)
+  return api<HealthContentPage>(contentPath(spaceId,model,recordId)+'?'+query,{signal,cache:'no-store'})
+}
+export const createHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,fields:Record<string,unknown>)=>
+  api<HealthContentEntry>(contentPath(spaceId,model,recordId),{method:'POST',body:JSON.stringify(fields)})
+export const updateHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,fields:Record<string,unknown>)=>
+  api<HealthContentEntry>(contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id),{method:'PATCH',body:JSON.stringify({...fields,version:entry.version})})
+export const deleteHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry)=>
+  api<void>(contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id),{method:'DELETE',body:JSON.stringify({version:entry.version})})
+export async function uploadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,file:File,sortOrder:number):Promise<HealthContentEntry>{
+  const body=new FormData();body.set('file',file,file.name);body.set('sortOrder',String(sortOrder))
+  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/upload',{method:'POST',body,credentials:'same-origin',cache:'no-store'})
+  if(isAuthenticationRedirect(response))throw new HealthApiError(401,null)
+  if(!response.ok)throw new HealthApiError(response.status,null)
+  const result=await response.json() as {data:HealthContentEntry}
+  if(!result?.data?.id)throw Error('附件保存响应无效')
+  return result.data
+}
+export async function downloadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry):Promise<void>{
+  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id)+'/download',{credentials:'same-origin',cache:'no-store'})
+  if(isAuthenticationRedirect(response))throw new HealthApiError(401,null)
+  if(!response.ok)throw new HealthApiError(response.status,null)
+  const name=typeof entry.value==='object'&&'name' in entry.value?entry.value.name:'attachment'
+  saveHealthDocument({blob:await response.blob(),name})
+}

@@ -779,3 +779,57 @@ describe('Health trusted BFF', () => {
   })
 
 })
+
+
+describe('Health Content BFF / fixed parent-owned routes',()=>{
+  const parent='/api/v1/spaces/spc_test/models/health_event/records/rec_synthetic'
+  const prefix='https://health.example.com/health'+parent+'/content'
+  const entry='cnt_'+'a'.repeat(32)
+  function mock(options:{own?:boolean;enabled?:boolean;deny?:boolean}={}){
+    const calls:{path:string;method:string;body?:unknown}[]=[]
+    const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const path=new URL(String(input)).pathname,method=init?.method??'GET'
+      calls.push({path,method,body:init?.body&&typeof init.body==='string'?JSON.parse(init.body):undefined})
+      if(path==='/internal/v1/access/tokens')return success({accessToken:'synthetic'})
+      if(path==='/api/v1/me')return success({principal:{id:'usr_self',type:'user'}})
+      if(path==='/api/v1/spaces/spc_test/members')return success([{userId:'usr_self',personId:'per_self'}])
+      if(path===parent)return success({id:'rec_synthetic',subjectPersonId:options.own===false?'per_other':'per_self'})
+      if(path.endsWith('/_discovery/models/health_event'))return success({key:'health_event',capabilityBindings:options.enabled===false?{}:{content:{enabled:true}}})
+      if(path.startsWith(parent+'/content')){
+        if(options.deny)return Response.json({error:'FORBIDDEN'},{status:403})
+        if(method==='GET')return success({items:[],nextCursor:null})
+        if(method==='DELETE')return new Response(null,{status:204})
+        return success({id:entry,type:'text',value:'Synthetic',version:2,sortOrder:0,title:null})
+      }
+      throw Error('Unexpected route '+path)
+    })
+    return {f,calls}
+  }
+  it('gates the list on the real published capability',async()=>{
+    const a=mock({enabled:false})
+    const r=await handleHealthApi(make(prefix),env,a.f)
+    expect(r.status).toBe(200)
+    expect((await r.json()).data).toEqual({enabled:false,items:[],nextCursor:null})
+    expect(a.calls.some(c=>c.path===parent+'/content')).toBe(false)
+    const b=mock()
+    const s=await handleHealthApi(make(prefix),env,b.f)
+    expect((await s.json()).data.enabled).toBe(true)
+  })
+  it('fails closed for a different Person and never calls the child mutation',async()=>{
+    const {f,calls}=mock({own:false})
+    expect((await handleHealthApi(make(prefix,'POST',{type:'text',value:'Synthetic'}),env,f)).status).toBe(403)
+    expect(calls.some(c=>c.path.startsWith(parent+'/content'))).toBe(false)
+  })
+  it('passes only allowlisted Content operations and independent child versions to Core',async()=>{
+    const {f,calls}=mock()
+    expect((await handleHealthApi(make(prefix+'/'+entry,'PATCH',{version:1,value:'Synthetic'}),env,f)).status).toBe(200)
+    expect(calls.find(c=>c.path===parent+'/content/'+entry)?.body).toEqual({version:1,value:'Synthetic'})
+    expect((await handleHealthApi(make(prefix+'/'+entry,'PATCH',{value:'Synthetic'}),env,f)).status).toBe(400)
+    expect((await handleHealthApi(make(prefix.replace('health_event','health_metric')),env,f)).status).toBe(404)
+    expect((await handleHealthApi(make(prefix+'/anything','POST',{}),env,f)).status).toBe(404)
+  })
+  it('does not turn Core denial into an empty list',async()=>{
+    const {f}=mock({deny:true})
+    expect((await handleHealthApi(make(prefix),env,f)).status).toBe(403)
+  })
+})
