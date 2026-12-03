@@ -33,6 +33,11 @@ export async function handle(req,env,fetcher=fetch,tokens=''){
   const allowedAction=action&&(model==='task'?['complete','reopen'].includes(action):model==='activity'?['start','reset','complete','reopen','cancel'].includes(action):false);
   if(!relation&&!(method==='GET'&&!id||method==='POST'&&(!id||allowedAction)||method==='PATCH'&&id&&!action))return fail('method_not_allowed',405);
   if(method!=='GET'&&req.headers.get('Origin')!==u.origin)return fail('origin_forbidden',403);
+  const scope=await authorize(req,env,fetcher);
+  if(scope instanceof Response)return scope;
+  return executeAuthorized(req,scope);
+}
+export async function authorize(req,env,fetcher=fetch){
   const identity=origin(env.LIFESPACE_IDENTITY_BASE_URL),core=origin(env.LIFESPACE_CORE_BASE_URL),credential=env.LIFESPACE_APPLICATION_CREDENTIAL;
   if(!identity||!core||!credential||!env.ALOHA_WORKSPACE)return fail('backend_not_configured',503);
   const assertion=req.headers.get('Cf-Access-Jwt-Assertion')??'';
@@ -59,6 +64,19 @@ export async function handle(req,env,fetcher=fetch,tokens=''){
   const list=(await payload(members))?.data;
   const person=Array.isArray(list)?list.find(x=>x.userId===principal.id)?.personId:null;
   if(typeof person!=='string'||!/^per_[A-Za-z0-9_-]+$/.test(person))return fail('own_person_not_linked',409);
+  return {userId:principal.id,spaceId:space,person,base,call};
+}
+export async function executeAuthorized(req,scope){
+  const u=new URL(req.url),method=req.method;
+  const route=/^\/api\/(event|task|activity)(?:\/([A-Za-z][A-Za-z0-9_-]{2,127})(?:\/(complete|reopen|start|reset|cancel))?)?$/.exec(u.pathname);
+  const relation=relationRoute(u.pathname,method);
+  if(!route&&!relation)return fail('not_found',404);
+  if(relation&&!relation.allowed)return fail('method_not_allowed',405);
+  const [,model,id,action]=route??[];
+  const allowedAction=action&&(model==='task'?['complete','reopen'].includes(action):model==='activity'?['start','reset','complete','reopen','cancel'].includes(action):false);
+  if(!relation&&!(method==='GET'&&!id||method==='POST'&&(!id||allowedAction)||method==='PATCH'&&id&&!action))return fail('method_not_allowed',405);
+  if(method!=='GET'&&req.headers.get('Origin')!==u.origin)return fail('origin_forbidden',403);
+  const {base,person,call}=scope;
   if(relation)return handleRelation({route:relation,req,url:u,base,person,call,fail,json,payload,errorStatus,readBody});
   const path=base+'/models/'+model+'/records';
   if(method==='GET'){

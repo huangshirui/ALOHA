@@ -36,6 +36,13 @@ jobs:
           node --experimental-strip-types --test apps/assistant-lite/*.test.mjs
           cd apps/assistant-lite
           npx --no-install wrangler deploy --dry-run --outdir ../../.assistant-lite-dry-run
+      - name: Dynamic Application Host contract and bundle checks
+        if: github.ref == 'refs/heads/experiment/assistant-lite'
+        run: |
+          node --experimental-strip-types --test workers/dynamic-app-host/*.test.mjs
+          node workers/dynamic-app-host/pack.mjs /tmp/assistant-lite.json
+          cd workers/dynamic-app-host
+          npx --no-install wrangler deploy --dry-run --outdir ../../.dynamic-app-host-dry-run
       - name: Install Health browser test runtime
         run: npm exec -w @aloha/health -- playwright install --with-deps chromium
       - name: Health loading browser regression (synthetic data)

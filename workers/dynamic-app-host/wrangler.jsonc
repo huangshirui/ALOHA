@@ -1,0 +1,36 @@
+{
+  "name": "aloha-dynamic-app-host",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "keep_vars": true,
+  "worker_loaders": [
+    {
+      "binding": "LOADER"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RUNNERS",
+        "class_name": "AppRunner"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "AppRunner"
+      ]
+    }
+  ],
+  "services": [
+    {
+      "binding": "ALOHA_WORKSPACE",
+      "service": "aloha-app-settings",
+      "entrypoint": "WorkspaceReader"
+    }
+  ]
+}
