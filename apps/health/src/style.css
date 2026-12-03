@@ -653,8 +653,7 @@
 .concern-record-row:last-of-type {border-bottom:0}
 .concern-record-row>.row-link {flex:1;min-width:0}
 .concern-metric-list .concern-record-row {border:0;max-width:100%}
-.concern-metric-link {display:inline-flex;align-items:center;gap:.45rem;padding:.48rem .68rem;border:1px solid var(--health-border-soft);background:var(--health-brand-subtle);color:var(--health-brand-strong);border-radius:var(--health-radius-pill);font-size:.77rem;max-width:100%;text-align:left}
-.concern-metric-link span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Concern metric rows intentionally share the catalog row geometry. */
 .concern-unlink {flex:none;display:inline-grid;place-items:center;width:1.9rem;height:1.9rem;border:1px solid var(--health-border);border-radius:50%;background:var(--health-surface);color:var(--health-muted)}
 .concern-unlink:hover {color:var(--health-ink);background:var(--health-hover)}
 .concern-card-actions {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.55rem;margin-top:.8rem}

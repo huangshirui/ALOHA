@@ -1,4 +1,4 @@
-import type { DemoData, HealthKind, HealthEvent, Observation, Regimen } from './demo-model'
+import type { DemoData, HealthKind, HealthEvent, Observation } from './demo-model'
 import type { HealthModelKey, HealthRecord } from './health-api'
 
 /**
@@ -37,11 +37,6 @@ function localDateAndTime(instant:string):{date:string;time:string} {
     date:`${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}`,
     time:`${pad(date.getHours())}:${pad(date.getMinutes())}`,
   }
-}
-const recurrenceKind = (v: unknown): Regimen['recurrence'] => {
-  const r = record(v)
-  return r.mode === 'calendar' && (r.frequency === 'daily' || r.frequency === 'weekly')
-    ? r.frequency : 'none'
 }
 
 export function decodeHealthRecord(kind: HealthKind, r: HealthRecord): DemoData[keyof DemoData][number] {
@@ -84,21 +79,10 @@ export function decodeHealthRecord(kind: HealthKind, r: HealthRecord): DemoData[
         instructions:str(r.instructions), startDate:str(r.startDate), endDate:str(r.endDate),
         status:r.status as 'active'|'paused'|'completed'|'stopped',
         sourceDocumentId:str(r.sourceDocumentId), sourceNote:str(r.sourceNote), notes:str(r.notes),
-        recurrence:recurrenceKind(r.recurrence), firstDueDate:str(r.firstDueDate) }
+        legacyRecurrence:!!r.recurrence }
   }
 }
 
-function regimenRecurrence(v: Record<string,unknown>) {
-  if (v.recurrence === 'none') return null
-  if (v.recurrence === 'daily') return { mode:'calendar',frequency:'daily',interval:1 }
-  if (v.recurrence === 'weekly') {
-    const day = new Date(String(v.firstDueDate)+'T00:00:00Z').getUTCDay()
-    if (!Number.isFinite(day)) throw new Error('请选择有效首次执行日期')
-    return { mode:'calendar',frequency:'weekly',interval:1,
-      weekdays:[['SU','MO','TU','WE','TH','FR','SA'][day]] }
-  }
-  throw new Error('当前方案重复规则暂不支持')
-}
 
 function eventWhen(v: Record<string,unknown>) {
   const date = str(v.date)
@@ -152,8 +136,8 @@ export function encodeHealthFields(
       ...subject,name:v.name,regimenType:v.regimenType,instructions:v.instructions,
       startDate:optional(v.startDate),endDate:optional(v.endDate),status:v.status,
       sourceDocumentId:optional(v.sourceDocumentId),sourceNote:optional(v.sourceNote),
-      notes:optional(v.notes),recurrence:regimenRecurrence(v),
-      firstDueDate:optional(v.firstDueDate),
+      // v1 and v2 share these fields. Never clear legacy rules via a v2 editor.
+      notes:optional(v.notes),
     }
   }
 }
