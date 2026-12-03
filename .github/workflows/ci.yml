@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, experiment/assistant-lite]
   pull_request:
 
 permissions:
@@ -30,6 +30,12 @@ jobs:
       # npm Arborist peer-set crash; remove it when switching to npm ci.
       - run: npm install --legacy-peer-deps
       - run: npm run check
+      - name: Assistant Lite isolated tests and Worker dry-run
+        if: github.ref == 'refs/heads/experiment/assistant-lite'
+        run: |
+          node --experimental-strip-types --test apps/assistant-lite/*.test.mjs
+          cd apps/assistant-lite
+          npx --no-install wrangler deploy --dry-run --outdir ../../.assistant-lite-dry-run
       - name: Install Health browser test runtime
         run: npm exec -w @aloha/health -- playwright install --with-deps chromium
       - name: Health loading browser regression (synthetic data)

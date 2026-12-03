@@ -12,7 +12,7 @@ export function query(model,person,params){
     const from=params.get('from'),to=params.get('to'),timezone=params.get('timezone');
     if(!isDate(from)||!isDate(to)||from>=to||Date.parse(to)-Date.parse(from)>32*86400000||!timezone||timezone.length>80)throw Error('window');
     new Intl.DateTimeFormat('en',{timeZone:timezone});
-    predicates.push({field:'status',op:'eq',value:'active'},{field:'when',op:'overlaps',value:{kind:'date',start:from,endExclusive:to}});
+    predicates.push({field:'status',op:'eq',value:'active'},{field:'when',op:'overlaps',value:{kind:'local_date_window',startDate:from,endDateExclusive:to,timezone}});
     context={viewingTimezone:timezone};field='when';
   }else{
     const status=params.get('status')??'pending',due=params.get('due');

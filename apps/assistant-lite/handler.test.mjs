@@ -1,0 +1,22 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {handle} from './handler.mjs';
+const base='https://example.com',person='per_example',id='tsk_example';
+const env={LIFESPACE_IDENTITY_BASE_URL:'https://identity.example.com',LIFESPACE_CORE_BASE_URL:'https://core.example.com',LIFESPACE_APPLICATION_CREDENTIAL:'synthetic-credential',ALOHA_WORKSPACE:{fetch:async()=>Response.json({data:{revision:1,status:'bound',spaceId:'spc_example'}})}};
+const request=(path,method='GET',body,assertion='abc.def.ghi',origin=base)=>new Request(base+path,{method,headers:{'Cf-Access-Jwt-Assertion':assertion,Origin:origin,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+function backend({member=true,owner=true}={}){const calls=[];const f=async(url,init)=>{const p=new URL(url).pathname;calls.push({p,init});const data=x=>Response.json({data:x});
+if(p==='/internal/v1/access/tokens')return data({accessToken:'synthetic-token'});
+if(p==='/api/v1/me')return data({principal:{type:'user',id:'usr_example'}});
+if(p==='/api/v1/me/spaces')return data([{id:'spc_example',name:'Example',role:'owner'}]);
+if(p.endsWith('/members'))return data(member?[{userId:'usr_example',personId:person}]:[]);
+if(p.endsWith('/query'))return data({items:[{id,version:2,name:'Synthetic task',status:'pending',assigneePersonIds:[owner?person:'per_other']}],nextCursor:null});
+if(p.endsWith('/'+id))return data({id,version:2,assigneePersonIds:[owner?person:'per_other']});
+if(p.endsWith('/actions/complete'))return data({id,version:3,name:'Synthetic task',status:'completed'});
+if(p.endsWith('/records')&&init.method==='POST')return Response.json({data:{id,version:1,name:'Synthetic task',status:'pending'}},{status:201});
+throw Error('unexpected upstream');
+};return {f,calls}}
+test('reject missing assertion, unknown model and cross-origin mutation before any upstream call',async()=>{const b=backend();assert.equal((await handle(request('/api/task','GET',undefined,''),env,b.f)).status,401);assert.equal((await handle(request('/api/health_metric'),env,b.f)).status,404);assert.equal((await handle(request('/api/task','POST',{name:'Example'},'abc.def.ghi','https://other.example.com'),env,b.f)).status,403);assert.equal(b.calls.length,0)});
+test('read bounded scope, never forward upstream authority or assignment data',async()=>{const b=backend();const res=await handle(request('/api/task'),env,b.f);assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'private, no-store');const p=await res.json();assert.equal(p.data.items[0].assigneePersonIds,undefined);const q=JSON.parse(b.calls.find(x=>x.p.endsWith('/query')).init.body);assert.equal(q.filter.and[0].value,person);assert.equal(q.page.limit,30)});
+test('fail closed when no own Person or unexpected query owner',async()=>{for(const opts of [{member:false},{owner:false}]){const b=backend(opts);const res=await handle(request('/api/task'),env,b.f);assert.ok([409,502].includes(res.status))}});
+test('Task Action rejects stale version or other Person before mutation',async()=>{for(const [opts,version,expected] of [[{},1,409],[{owner:false},2,403]]){const b=backend(opts);const res=await handle(request('/api/task/'+id+'/complete','POST',{version}),env,b.f);assert.equal(res.status,expected);assert.ok(!b.calls.some(x=>x.p.endsWith('/actions/complete')))}});
+test('Task Action forwards only version and create assigns verified Person',async()=>{const b=backend();assert.equal((await handle(request('/api/task/'+id+'/complete','POST',{version:2}),env,b.f)).status,200);assert.deepEqual(JSON.parse(b.calls.at(-1).init.body),{version:2});assert.equal((await handle(request('/api/task','POST',{name:'Synthetic task'}),env,b.f)).status,201);assert.deepEqual(JSON.parse(b.calls.at(-1).init.body).assigneePersonIds,[person])});
