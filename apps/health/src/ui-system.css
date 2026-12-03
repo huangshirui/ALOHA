@@ -233,5 +233,6 @@
   text-align:center;
   color:var(--health-text-muted, #65728a);
 }
+.health-entry-state > .health-skeleton {width:100%;max-width:48rem;align-self:stretch;margin-inline:auto;text-align:left;}
 .health-entry-state h2 {font-size:1.2rem;color:var(--health-text, #162d46)}
 .health-entry-state p {max-width:35rem;line-height:1.6}

@@ -20,7 +20,7 @@ import { createHealthRecord, deleteHealthRecord, deleteConcernPresentation,
   type HealthRecord, type HealthSnapshot, type HealthModelKey } from './health-api'
 import { decodeHealthRecord, emptyHealthData, encodeHealthFields, healthKinds, healthModelKey } from './health-live'
 import {METRIC_PAGE_SIZE} from './health-page-query'
-import {HealthQueryState,HealthReadCoordinator,HealthViewState,HEALTH_STALE_MS,HEALTH_REFRESH_PAGES,rebuildCursorWindow,type QueryKey,type QueryTag} from './health-query-state'
+import {HealthQueryState,HealthReadCoordinator,HealthViewState,HEALTH_STALE_MS,HEALTH_SCOPE_RECHECK_MS,HEALTH_REFRESH_PAGES,rebuildCursorWindow,type QueryKey,type QueryTag} from './health-query-state'
 import { concernTargetHasRelation,concernTargetModels,
   type ConcernRelation,type ConcernTargetKind } from './health-concern-relations'
 import AlohaHub from '@aloha/ui/AlohaHub.vue'
@@ -533,7 +533,7 @@ function clearLiveRecords() {
   bodyBindings.value=[]
   attentionByConcern.value={}
   mapSelectedConcern.value=null
-  selected.value=null;sheet.value='';draft.value={};editId.value='';formError.value='';uploadFile.value=null;uploadProgress.value=null
+  selected.value=null;sheet.value='';notice.value='';draft.value={};editId.value='';formError.value='';uploadFile.value=null;uploadProgress.value=null
   quickMetricOpen.value=false;quickMetric.name='';metricSearch.value='';formReferenceOpen.value=false
   activeRelationCard.value=null;relationOptionIds.value=[];formChoiceIds.value=[]
   routeStack.value=[]
@@ -1013,21 +1013,26 @@ async function recheckHealthScope(){
     const person=await getOwnSpacePerson(spaceId)
     if(generation!==scopeGeneration)return
     if(person.personId!==personId)throw new HealthApiError(403,null)
-    if(activeTab.value==='body'&&!sheet.value&&!saving.value&&!deleting.value&&!viewBusy.value)void activateHealthView()
   }catch(e){if(generation===scopeGeneration){clearLiveRecords();subjectPersonId.value='';markLiveRecovery(e);liveStatus.value='error';liveMessage.value=e instanceof Error?e.message:'无法验证当前健康档案'}}
-  finally{scopeChecking.value=false;if(generation===scopeGeneration)void nextTick(()=>window.scrollTo({top:scroll,behavior:'auto'}))}
+  finally{
+    scopeChecking.value=false
+    if(generation===scopeGeneration){
+      void nextTick(()=>window.scrollTo({top:scroll,behavior:'auto'}))
+      refreshStaleVisibleView()
+    }
+  }
 }
 function onHealthVisibility(){
   if(document.visibilityState==='hidden'){hiddenAt=Date.now();return}
   if(!liveMode||!hiddenAt)return
   const elapsed=Date.now()-hiddenAt;hiddenAt=0
   if(liveStatus.value==='error'&&liveRecovery.value==='network'){void initializeLive();return}
-  if(elapsed>=HEALTH_STALE_MS)void recheckHealthScope()
+  if(elapsed>=HEALTH_SCOPE_RECHECK_MS)void recheckHealthScope()
   else refreshStaleVisibleView()
 }
 function refreshStaleVisibleView(){
   if(liveMode&&document.visibilityState==='visible'&&liveStatus.value==='error'&&liveRecovery.value==='network'){void initializeLive();return}
-  if(liveMode&&document.visibilityState==='visible'&&activeTab.value==='body'&&!viewBusy.value&&!scopeChecking.value&&!sheet.value&&!saving.value&&!deleting.value&&viewUpdatedAt.value!==null&&Date.now()-viewUpdatedAt.value>=HEALTH_STALE_MS)void activateHealthView()
+  if(liveMode&&document.visibilityState==='visible'&&activeTab.value==='body'&&!viewBusy.value&&!scopeChecking.value&&!sheet.value&&!saving.value&&!deleting.value&&liveStatus.value==='ready'&&subjectPersonId.value&&viewUpdatedAt.value!==null&&Date.now()-viewUpdatedAt.value>=HEALTH_STALE_MS)void activateHealthView()
 }
 onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onHealthVisibility);window.removeEventListener('online',refreshStaleVisibleView);readCoordinator.clear();queryState.clear();viewStates.clear()})
 onMounted(()=>{
@@ -1888,21 +1893,36 @@ function detailName(kind: HealthKind,record:any) {
       <main class="content">
         <!-- Before scope verification, render only the public layout and empty
              projections. Never expose cached records or search text here. -->
-        <section v-if="liveMode&&liveStatus!=='error'&&(scopeChecking||!selectedSpaceId)&&activeTab==='body'&&!selected&&bodyTab==='focus'" class="body-view" aria-busy="true">
-          <HealthPageHeader title="身体健康" subtitle="健康问题、指标、事件与资料"
+        <section v-if="liveMode&&liveStatus!=='error'&&(scopeChecking||!selectedSpaceId)&&activeTab==='body'" class="body-view health-scope-layout" aria-busy="true">
+          <HealthPageHeader :title="selected?kindLabel[selected.kind]:'身体健康'" :subtitle="selected?undefined:'健康问题、指标、事件与资料'"
             :agent-enabled="false" refresh-enabled refresh-disabled>
             <template #actions>
-              <button class="primary-button" type="button" disabled><Plus :size="17"/>{{ bodyCreateAction.label }}</button>
+              <button class="primary-button" type="button" disabled><Plus :size="17"/>{{ selected?'记录操作':bodyCreateAction.label }}</button>
             </template>
           </HealthPageHeader>
-          <nav class="sub-navigation" aria-label="身体页面导航">
+          <nav v-if="!selected" class="sub-navigation" aria-label="身体页面导航">
             <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" disabled>{{ item.title }}</button>
           </nav>
           <div class="health-query-status" role="status">正在验证访问权限…</div>
-          <div class="body-overview">
+          <HealthSkeleton v-if="selected" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在验证记录访问权限" :rows="3"/>
+          <div v-else-if="bodyTab==='focus'" class="body-overview">
             <BodyOverview :concerns="[]" :bindings="[]" :attention-by-concern="{}"
               :view="mapView" :selected-concern-id="null" loading locked/>
           </div>
+          <template v-else>
+            <div class="list-toolbar"><label class="search-field"><Search :size="17"/><input disabled aria-label="搜索当前内容" placeholder="搜索当前内容"/></label></div>
+            <div class="list-panel">
+              <template v-if="bodyTab==='metrics'">
+                <div class="metric-reference-filters" role="group" aria-label="按参考范围筛选健康指标">
+                  <button v-for="option in metricReferenceChoices" :key="option.value" type="button" disabled>{{ option.label }}</button>
+                </div>
+                <div class="metric-sort-toolbar"><span class="quiet-caption">状态依据各指标最近一次测量，并非当前诊断</span><label class="metric-sort-field"><span>排序</span><select disabled aria-label="健康指标排序"><option>最近测量优先</option></select></label></div>
+                <HealthSkeleton variant="metric" label="正在验证指标访问权限" :rows="5"/>
+              </template>
+              <div v-else-if="bodyTab==='timeline'" inert><HealthTimeline :entries="[]" selected-kind="all" :search-active="false" partial loading :ready="false"/></div>
+              <HealthSkeleton v-else :variant="bodyTab==='regimens'?'regimen':'list'" label="正在验证列表访问权限" :rows="5"/>
+            </div>
+          </template>
         </section>
         <div v-else-if="liveMode&&(scopeChecking||liveStatus==='error'||!selectedSpaceId)" class="health-entry-state"
           :role="liveStatus==='error'?'alert':'status'">
@@ -2418,7 +2438,7 @@ function detailName(kind: HealthKind,record:any) {
 
     </nav>
 
-    <div v-if="sheet" class="modal-backdrop" @click.self="closeSheet">
+    <div v-if="sheet&&(!liveMode||!scopeChecking&&liveStatus!=='error'&&!!selectedSpaceId)" class="modal-backdrop" @click.self="closeSheet">
       <section class="drawer" role="dialog" aria-modal="true" :aria-label="sheet==='edit'?'编辑健康记录':'整理报告'">
         <div class="drawer-handle"></div>
         <header class="drawer-heading"><div><span class="eyebrow">{{ sheet==='edit'?'健康记录':'整理一份健康资料' }}</span><h2>{{ sheet==='edit'?(editId?'修改':'添加')+kindLabel[editKind]:'整理健康报告' }}</h2></div><button class="icon-button" aria-label="关闭" type="button" :disabled="saving||quickMetricSaving" @click="closeSheet"><X :size="20"/></button></header>
@@ -2603,6 +2623,6 @@ function detailName(kind: HealthKind,record:any) {
 
       </section>
     </div>
-    <div v-if="notice" :role="noticeIsError?'alert':'status'" :class="['toast',{'toast-error':noticeIsError}]"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice=''"><X :size="17"/></button></div>
+    <div v-if="notice&&(!liveMode||!scopeChecking&&liveStatus!=='error'&&!!selectedSpaceId)" :role="noticeIsError?'alert':'status'" :class="['toast',{'toast-error':noticeIsError}]"><span>{{ notice }}</span><button type="button" aria-label="关闭提示" @click="notice=''"><X :size="17"/></button></div>
   </div>
 </template>
