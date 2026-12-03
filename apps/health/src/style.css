@@ -726,3 +726,6 @@
 
 .metric-row-add {display:flex;align-items:center;justify-content:center;flex:none;width:2rem;height:2rem;background:none;border:1px solid var(--health-border-soft);border-radius:var(--health-radius-control);color:var(--health-brand-strong);cursor:pointer;padding:0;}
 .metric-row-add:focus-visible {outline:2px solid var(--health-brand);outline-offset:2px;}
+
+/* Independent regimen work and source card heights. */
+.regimen-detail-layout{align-items:start}

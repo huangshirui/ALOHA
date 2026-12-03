@@ -16,6 +16,7 @@ import { createHealthRecord, deleteHealthRecord, deleteConcernPresentation,
   getAlohaWorkspace, getAlohaUserProfile, patchConcernPresentation,
   getHealthSnapshot as apiSnapshot, getHealthPage as apiPage, getMetricSummaries as apiSummaries, getSelectedHealthRecords as apiSelected, getOwnSpacePerson, HealthApiError, updateHealthRecord, uploadHealthDocument,
   listConcernRelations as apiRelations,linkConcernRecord,unlinkConcernRecord,
+  listRegimenWork,actOnRegimenPlan,actOnRegimenTask,type RegimenPlan,type RegimenTask,
   type FileUploadProgress,
   type HealthRecord, type HealthSnapshot, type HealthModelKey, type HealthContentModel } from './health-api'
 import { decodeHealthRecord, emptyHealthData, encodeHealthFields, healthKinds, healthModelKey } from './health-live'
@@ -39,6 +40,8 @@ import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthMetricRow from './components/HealthMetricRow.vue'
 import RecordContent from './components/RecordContent.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
+import RegimenWork from './components/RegimenWork.vue'
+import {linkedPlanTransition} from './health-regimen-work'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
 import {mergeTimelinePage,newTimelineStreams,type TimelineStream} from './health-timeline-page'
@@ -221,7 +224,6 @@ const uploadTitle = ref('')
 const uploadType = ref('lab_report')
 const uploadConcernId = ref('')
 const uploadIncludeResult = ref(false)
-const completedPlanIds = ref<string[]>([])
 const bodyCreateAction = computed(() => primaryAction(bodyTab.value))
 let nextRecordId = 100
 const today = new Date().toISOString().slice(0,10)
@@ -265,6 +267,7 @@ const focusConcerns=computed(()=>liveMode?focusIds.value.map(id=>demo.concerns.f
 const viewRefreshing=ref(false)
 const viewError=ref('')
 const viewUpdatedAt=ref<number|null>(null)
+const regimenRefreshEpoch=ref(0)
 const rebuildRequired=ref(false)
 const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
 let restoringView=false
@@ -1233,6 +1236,7 @@ async function activateHealthView(force=false,rebuild=false){
 function refreshCurrentView(rebuild=false){
   if(!liveMode||viewBusy.value||scopeChecking.value||sheet.value||saving.value||deleting.value||relationBusy.value||contentPending.value)return
   contentRefresh.value++
+  if(selected.value?.kind==='regimen')regimenRefreshEpoch.value++
   if(!subjectPersonId.value){void initializeLive();return}
   void activateHealthView(true,rebuild)
 }
@@ -1486,6 +1490,20 @@ async function loadFormOptions(kind:HealthKind){
   }catch(e){if(valid()&&!optionDenied(e))formOptionsError.value=e instanceof Error?e.message:'表单选项加载失败'}
   finally{if(valid()){formOptionsLoading.value=false;formOptionsController=null}}
 }
+// Read a bounded complete snapshot before offering coordinated changes.
+// No hidden cascade, and no silent partial selection from a truncated list.
+async function linkedWorkRows<T>(spaceId:string,regimenId:string,kind:'plans'|'tasks',status:string){
+  const result:T[]=[];let cursor:string|null=null
+  for(let page=0;page<6;page++){
+    const params=new URLSearchParams({status});if(cursor)params.set('cursor',cursor)
+    const rows=await listRegimenWork<T>(spaceId,regimenId,kind,params)
+    assertOwnScope(rows.personId);result.push(...rows.items)
+    if(!rows.nextCursor)return result
+    if(rows.nextCursor===cursor)throw Error('关联列表分页异常')
+    cursor=rows.nextCursor
+  }
+  throw Error('关联记录较多，请先在方案详情中分批处理。')
+}
 async function formSave() {
   if(saving.value||quickMetricSaving.value||formOptionsLoading.value||formOptionsError.value)return
   formError.value=''
@@ -1552,6 +1570,21 @@ async function formSave() {
           if(history.items.length||history.nextCursor)throw Error('已经有历史记录的指标不能改动记录方式')
         }
       }
+      const transition=kind==='regimen'&&previous?linkedPlanTransition(previous.status,v.status):null
+      const workSpace=selectedSpaceId.value,workGeneration=scopeGeneration
+      let planChanges:RegimenPlan[]=[]
+      let taskChanges:RegimenTask[]=[]
+      if(transition&&previous){
+        const plans=await linkedWorkRows<RegimenPlan>(workSpace,previous.id,'plans','all')
+        const candidates=plans.filter(p=>transition.from.some(status=>status===p.status))
+        const verb=transition.to==='active'?'恢复所有已暂停的':transition.to==='paused'?'暂停':'停止'
+        if(candidates.length&&window.confirm('是否同时'+verb+' '+candidates.length+' 个关联提醒计划？\n不选择则保留原计划状态。'))planChanges=candidates
+        if(v.status==='stopped'){
+          const pending=await linkedWorkRows<RegimenTask>(workSpace,previous.id,'tasks','pending')
+          if(pending.length&&window.confirm('是否同时取消 '+pending.length+' 条尚未完成的关联待办？\n已完成历史将保留。'))taskChanges=pending
+        }
+        if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)throw Error('当前健康档案已切换')
+      }
       if(previous && fields) delete fields.subjectPersonId // immutable model ownership field
       const saved=kind==='document' && !previous
         ? await uploadHealthDocument(selectedSpaceId.value,uploadFile.value!,payload,
@@ -1566,6 +1599,24 @@ async function formSave() {
       if(previous) rows.splice(rows.indexOf(previous),1,mapped)
       else rows.unshift(mapped)
       if(kind==='concern'&&!previous){const hit=queryState.get<string[]>(scopeKey('focus'));if(hit){focusIds.value=[saved.id,...hit.data.filter(id=>id!==saved.id)];queryState.set(scopeKey('focus'),[...focusIds.value],['concern','presentation'],focusIds.value.length,Date.now(),hit.updatedAt);queryState.invalidate('concern')}}
+      let workWarning=''
+      if(transition&&previous){
+        let applied=0,planFailed=false
+        for(const row of planChanges){
+          if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)break
+          try{await actOnRegimenPlan(workSpace,saved.id,row.id,row.version,transition.to==='active'?'resume':transition.to==='paused'?'pause':'retire');applied++}
+          catch(e){planFailed=true;if(e instanceof HealthApiError&&[401,403].includes(e.status))break}
+        }
+        if(!planFailed)for(const row of taskChanges){
+          if(workGeneration!==scopeGeneration||workSpace!==selectedSpaceId.value)break
+          try{await actOnRegimenTask(workSpace,saved.id,row.id,row.version,'cancel');applied++}
+          catch(e){if(e instanceof HealthApiError&&[401,403].includes(e.status))break}
+        }
+        if(applied<planChanges.length+taskChanges.length)workWarning='方案已保存；关联操作完成 '+applied+' / '+(planChanges.length+taskChanges.length)+'，请在详情中检查其余记录。'
+        else if(applied)workWarning='方案及 '+applied+' 项关联操作已保存。'
+        queryState.updatePrefix(scopeKey('regimen-work',saved.id),()=>undefined)
+        regimenRefreshEpoch.value++
+      }
       let presentationError=''
       if(kind==='concern') {
         const attention=parseConcernAttention(String(v.attention??'unset'))
@@ -1584,9 +1635,9 @@ async function formSave() {
         }
       }
       sheet.value='';formError.value=''
-      notice.value=relationWarning?'健康记录已保存，但关联失败：'+relationWarning
+      notice.value=workWarning|| (relationWarning?'健康记录已保存，但关联失败：'+relationWarning
         :presentationError?'健康记录已保存，但关注度未同步：'+presentationError
-        :'已保存至 LifeSpace。'
+        :'已保存至 LifeSpace。')
       saving.value=false
       if(selected.value?.kind!==kind || selected.value.id!==saved.id) show(kind,saved.id)
       else void activateHealthView(true)
@@ -1653,6 +1704,7 @@ function reconcileDeletedRecord(kind:HealthKind,id:string){
 async function removeCurrent() {
   if(navigationBlocked()||!selected.value||!current.value||sheet.value) return
   const kind=selected.value.kind,id=selected.value.id
+  if(liveMode&&kind==='regimen'&&current.value.legacyRecurrence){notice.value='旧周期规则尚未完成清理，暂不能删除方案。';return}
   if(liveMode&&kind==='metric'&&(!metricHistoryReady.value||metricHistoryLoading.value||metricHistoryError.value)){notice.value='请先确认该指标的测量记录已加载。';return}
   if(kind==='metric' && (liveMode?(metricHistoryRows.value.length>0||!!metricHistoryCursor.value):demo.observations.some(o=>o.metricId===id))) {notice.value='该指标已有测量记录，请先保留指标与历史数据。';return}
   // Partial caches are not proof that references do not exist. Check on explicit deletion.
@@ -1725,10 +1777,6 @@ async function removeCurrent() {
     deleting.value=false
     if(deleted&&stillCurrent())returnToPrevious({kind,id})
   }
-}
-function togglePlan(id: string) {
-  if(liveMode){notice.value='真实任务完成状态需要由 LifeSpace Task/Recurrence 管理，尚未接入。';return}
-  completedPlanIds.value=completedPlanIds.value.includes(id) ? completedPlanIds.value.filter(x=>x!==id) : [...completedPlanIds.value,id]
 }
 function closeSheet() { if(saving.value||quickMetricSaving.value)return;sheet.value='';formError.value='';uploadFile.value=null }
 function pickFile(e: Event) {
@@ -1895,9 +1943,9 @@ function detailName(kind: HealthKind,record:any) {
             <section class="ui-card tasks-panel">
               <div class="card-heading"><div><span class="eyebrow">今天可以做什么</span><h2>正在执行的健康计划</h2></div><button class="inline-link" type="button" @click="openBody('regimens')">全部计划 <ArrowUpRight :size="15"/></button></div>
               <template v-if="demo.regimens.some(r=>r.status==='active')">
-                <button v-for="r in demo.regimens.filter(r=>r.status==='active').slice(0,3)" :key="r.id" class="task-line" type="button" @click="togglePlan(r.id)">
-                  <span :class="['check-circle',{done:completedPlanIds.includes(r.id)}]"><Check v-if="completedPlanIds.includes(r.id)" :size="15"/></span>
-                  <span class="row-main"><b :class="{struck:completedPlanIds.includes(r.id)}">{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }} · {{ liveMode?'任务完成尚未接入':'点击体验完成状态' }}</small></span>
+                <button v-for="r in demo.regimens.filter(r=>r.status==='active').slice(0,3)" :key="r.id" class="row-link" type="button" @click="show('regimen',r.id)">
+                  <span class="list-icon"><ListChecks :size="18"/></span>
+                  <span class="row-main"><b>{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }} · 查看方案</small></span><ChevronRight :size="17"/>
                 </button>
               </template><p v-else class="empty-inline">目前没有正在执行的计划。</p>
             </section>
@@ -2155,7 +2203,7 @@ function detailName(kind: HealthKind,record:any) {
                   <button v-if="liveMode&&metricHistoryCursor&&!metricHistoryError&&!metricHistoryRebuild" type="button" class="quiet-button" :disabled="metricHistoryLoading" @click="loadMetricHistory(current.id,true)">{{ metricHistoryLoading?'正在加载…':'加载更早记录' }}</button>
               </section>
             </div>
-            <div v-else class="detail-columns">
+            <div v-else class="detail-columns" :class="{'regimen-detail-layout':selected.kind==='regimen'}">
               <section class="ui-card detail-primary">
                 <div class="card-heading"><h2>记录详情</h2><span v-if="selected.kind==='assessment'" class="status-chip">{{ labelFrom(assessmentStatuses,current.status) }}</span><span v-else-if="selected.kind==='regimen'" class="status-chip">{{ labelFrom(regimenStatuses,current.status) }}</span></div>
                 <template v-if="selected.kind==='observation'">
@@ -2169,10 +2217,15 @@ function detailName(kind: HealthKind,record:any) {
                 <template v-else-if="selected.kind==='event'"><p class="body-copy">{{ current.description || '没有补充说明' }}</p><dl class="detail-fields"><div><dt>事件类型</dt><dd>{{ eventName(current) }}</dd></div><div><dt>发生日期</dt><dd>{{ displayDate(current.date) }}</dd></div><div v-if="current.timeStart"><dt>发生时段</dt><dd>{{ current.timeStart }}—{{ current.timeEnd }}</dd></div><div><dt>地点</dt><dd>{{ current.location||'未填写' }}</dd></div></dl></template>
                 <template v-else-if="selected.kind==='document'"><div class="document-preview"><FileHeart :size="40"/><span>{{ current.fileName }}</span><HealthDocumentPreview v-if="liveMode && current.artifactRef" :key="selectedSpaceId+':'+current.id" :space-id="selectedSpaceId" :record-id="current.id" :title="current.title || current.fileName"/><small v-if="liveMode">文件安全保存于 LifeSpace</small><small v-else>体验版仅保存文件名</small></div><dl class="detail-fields"><div><dt>资料类型</dt><dd>{{ docName(current) }}</dd></div><div><dt>资料日期</dt><dd>{{ displayDate(current.issuedDate) }}</dd></div><div><dt>出具机构</dt><dd>{{ current.issuerName||'未填写' }}</dd></div></dl></template>
                 <template v-else-if="selected.kind==='assessment'"><p class="body-copy">{{ current.content }}</p><dl class="detail-fields"><div><dt>评估日期</dt><dd>{{ displayDate(current.assessedDate) }}</dd></div><div><dt>来源说明</dt><dd>{{ current.sourceNote||'未填写' }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
-                <template v-else-if="selected.kind==='regimen'"><p class="body-copy">{{ current.instructions }}</p><dl class="detail-fields"><div><dt>方案类型</dt><dd>{{ labelFrom(regimenTypes,current.regimenType) }}</dd></div><div v-if="current.legacyRecurrence"><dt>执行计划</dt><dd>旧周期规则待迁移至任务计划；暂不编辑</dd></div><div><dt>开始日期</dt><dd>{{ displayDate(current.startDate) }}</dd></div><div><dt>结束日期</dt><dd>{{ displayDate(current.endDate) }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
+                <template v-else-if="selected.kind==='regimen'"><p class="body-copy">{{ current.instructions }}</p><dl class="detail-fields"><div><dt>方案类型</dt><dd>{{ labelFrom(regimenTypes,current.regimenType) }}</dd></div><div v-if="current.legacyRecurrence"><dt>执行计划</dt><dd>旧周期规则待清理；暂不编辑或创建新计划</dd></div><div><dt>开始日期</dt><dd>{{ displayDate(current.startDate) }}</dd></div><div><dt>结束日期</dt><dd>{{ displayDate(current.endDate) }}</dd></div><div><dt>来源资料</dt><dd><button v-if="current.sourceDocumentId" class="inline-link" type="button" @click="show('document',current.sourceDocumentId)">{{ nameOfDocument(current.sourceDocumentId) }} <ChevronRight :size="14"/></button><span v-else>未关联</span></dd></div><div v-if="current.sourceNote"><dt>来源说明</dt><dd>{{ current.sourceNote }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
                 <div class="relation-tags" v-if="current.concernIds?.length"><span class="mini-label">相关健康问题</span><button v-for="cid in current.concernIds" :key="cid" type="button" class="relation-pill" @click="show('concern',cid)"><Link2 :size="13"/>{{ nameOfConcern(cid) }}</button></div>
               </section>
-              <section class="ui-card"><div class="card-heading"><h2>{{ selected.kind==='assessment'?'判断依据':selected.kind==='document'?'由这份资料整理':'关联资料' }}</h2></div>
+              <RegimenWork v-if="selected.kind==='regimen'&&liveMode&&subjectPersonId&&!current.legacyRecurrence"
+                :key="selectedSpaceId+':'+subjectPersonId+':'+current.id" :space-id="selectedSpaceId" :person-id="subjectPersonId"
+                :regimen-id="current.id" :source-id="current.sourceDocumentId||''" :refresh-epoch="regimenRefreshEpoch"
+                :cache="queryState" :coordinator="readCoordinator" :cache-prefix="scopeKey('regimen-work',current.id)"
+                @open-document="show('document',$event)" @denied="optionDenied" @busy="relationBusy=$event" @saved="notice=$event"/>
+              <section v-else-if="selected.kind!=='regimen'" class="ui-card"><div class="card-heading"><h2>{{ selected.kind==='assessment'?'判断依据':selected.kind==='document'?'由这份资料整理':'关联资料' }}</h2></div>
                 <template v-if="selected.kind==='document'">
                   <button v-if="liveMode&&documentRelatedState==='idle'" type="button" class="quiet-button" @click="loadDocumentRelated(current.id)">加载从这份资料整理的测量</button>
                   <HealthSkeleton v-if="liveMode&&documentRelatedState==='loading'" label="正在查询关联测量" :rows="3"/>
@@ -2194,13 +2247,12 @@ function detailName(kind: HealthKind,record:any) {
                 </template>
                 <template v-else-if="selected.kind==='assessment'"><button v-for="id in current.basisIds" :key="id" type="button" class="row-link" @click="show(id.startsWith('d-')||demo.documents.some(d=>d.id===id)?'document':'observation',id)"><span class="list-icon"><FileText :size="18"/></span><span class="row-main"><b>{{ demo.documents.find(d=>d.id===id)?.title||observationTitle(demo.observations.find(o=>o.id===id)!) }}</b><small>已关联的依据</small></span><ChevronRight :size="17"/></button><p v-if="!current.basisIds.length" class="empty-inline">还没有关联依据，可以通过“修改”补充。</p></template>
                 <template v-else-if="selected.kind==='observation'&&current.sourceDocumentId"><button class="row-link" type="button" @click="show('document',current.sourceDocumentId)"><span class="list-icon"><FileText :size="18"/></span><span class="row-main"><b>{{ nameOfDocument(current.sourceDocumentId) }}</b><small>原始资料</small></span><ChevronRight :size="17"/></button></template>
-                <template v-else-if="selected.kind==='regimen'&&current.sourceDocumentId"><button class="row-link" type="button" @click="show('document',current.sourceDocumentId)"><span class="list-icon"><FileText :size="18"/></span><span class="row-main"><b>{{ nameOfDocument(current.sourceDocumentId) }}</b><small>方案来源</small></span><ChevronRight :size="17"/></button></template>
                 <p v-else-if="selected.kind!=='assessment'&&selected.kind!=='document'" class="empty-inline">这里会显示与当前记录有关的资料和记录。</p>
               </section>
               <RecordContent v-if="liveMode&&contentModel&&selectedSpaceId&&subjectPersonId"
                 :key="JSON.stringify([selectedSpaceId,subjectPersonId,contentModel,current.id])"
                 :space-id="selectedSpaceId" :model="contentModel" :record-id="current.id"
-                :disabled="!!sheet||saving||deleting" :refresh-token="contentRefresh"
+                :disabled="!!sheet||saving||deleting||relationBusy" :refresh-token="contentRefresh"
                 @pending="contentPending=$event" @denied="optionDenied($event)"/>
             </div>
           </template>
@@ -2276,7 +2328,7 @@ function detailName(kind: HealthKind,record:any) {
                 </template>
                 <HealthSkeleton v-if="liveMode&&bodyTab!=='metrics'&&usesPagedSection(bodyTab)&&liveStatus==='loading'" :variant="bodyTab==='regimens'?'regimen':'list'" label="正在加载列表" :rows="5"/>
                 <template v-if="bodyTab==='documents'"><button v-for="d in filteredDocuments" :key="d.id" class="list-row" type="button" @click="show('document',d.id)"><span class="list-icon"><FileText :size="19"/></span><span class="row-main"><b>{{ d.title }}</b><small>{{ docName(d) }} · {{ displayDate(d.issuedDate) }}</small></span><ChevronRight :size="18"/></button></template>
-                <template v-if="bodyTab==='regimens'"><button v-for="r in filteredRegimens" :key="r.id" class="list-row" type="button" @click="show('regimen',r.id)"><span class="list-icon"><ListChecks :size="19"/></span><span class="row-main"><b>{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }}</small></span><span class="status-chip">{{ labelFrom(regimenStatuses,r.status) }}</span><ChevronRight :size="18"/></button></template>
+                <template v-if="bodyTab==='regimens'"><button v-for="r in filteredRegimens" :key="r.id" class="list-row" type="button" @click="show('regimen',r.id)"><span class="list-icon"><ListChecks :size="19"/></span><span class="row-main"><b>{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }} · {{ displayDate(r.startDate) }}</small></span><span class="status-chip">{{ labelFrom(regimenStatuses,r.status) }}</span><ChevronRight :size="18"/></button></template>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedError" role="alert" class="empty-inline">{{ pagedError }} <button type="button" class="inline-link" @click="loadPagedSection(bodyTab,Boolean(pagedCursor)&&!pagedError.startsWith('刷新失败'))">重试</button></div>
                 <div v-if="liveMode&&bodyTab==='metrics'&&metricSummaryError" role="alert" class="empty-inline">{{ metricSummaryError }} <button class="inline-link" type="button" @click="loadPagedSection('metrics')">重新加载指标</button></div>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedCursor&&!rebuildRequired&&!pagedError&&!metricSummaryError" class="list-toolbar"><button class="quiet-button" type="button"  :disabled="pagedLoadingMore||metricSummaryLoading||pagedRefreshing" @click="loadPagedSection(bodyTab,true)">{{ pagedLoadingMore?'正在加载更多…':metricSummaryLoading?'正在读取最新值…':'加载更多' }}</button></div>
@@ -2481,7 +2533,7 @@ function detailName(kind: HealthKind,record:any) {
             <label v-else>参考资料<select v-model="draft.sourceDocumentId" :disabled="formOptionsLoading||!!formOptionsError"><option value="">无</option><option v-for="d in demo.documents" :key="d.id" :value="d.id">{{ d.title }}</option></select></label>
             <label>方案来源<input v-model="draft.sourceNote" placeholder="例如：个人计划"/></label>
             <label>备注<textarea v-model="draft.notes" rows="2"/></label>
-            <p v-if="!liveMode" class="helper-copy">重复提醒尚未接入演示任务。</p>
+            <p class="helper-copy">待办及重复提醒在方案详情中单独管理。</p>
           </template>
           <fieldset v-if="!liveMode&&editKind!=='metric'&&editKind!=='concern'" class="check-group"><legend>相关健康问题（可多选）</legend><label v-for="c in demo.concerns" :key="c.id" class="checkbox-line"><input v-model="draft.concernIds" type="checkbox" :value="c.id"/>{{ c.name }}</label><p v-if="!demo.concerns.length" class="helper-copy">可以先创建健康问题，后续再关联。</p></fieldset>
           <p v-if="formOptionsLoading" class="helper-copy" role="status">正在读取可选关联记录…</p><p v-if="formOptionsError" class="form-error" role="alert">{{ formOptionsError }} <button type="button" class="inline-link" @click="loadFormOptions(editKind)">重试选项加载</button></p><p v-if="formError" class="form-error" role="alert"><Info :size="16"/>{{ formError }}</p>
