@@ -45,6 +45,7 @@ jobs:
           npx --no-install wrangler deploy --dry-run --outdir ../../.dynamic-app-host-dry-run
       - name: Dynamic Application Host local runtime smoke (synthetic only)
         if: github.ref == 'refs/heads/experiment/assistant-lite'
+        timeout-minutes: 3
         run: node workers/dynamic-app-host/runtime-smoke.mjs
       - name: Install Health browser test runtime
         run: npm exec -w @aloha/health -- playwright install --with-deps chromium

@@ -1,0 +1,4 @@
+export const requiredSecrets=['LIFESPACE_APPLICATION_CREDENTIAL','LIFESPACE_IDENTITY_BASE_URL','LIFESPACE_CORE_BASE_URL','APP_OWNER_USER_ID','APP_PUBLISH_KEY'];
+export function assertConfig(c){
+ if(c.name!=='aloha-dynamic-app-host'||c.main!=='worker.mjs'||c.workers_dev!==false||c.preview_urls!==false||c.keep_vars!==true||c.route||c.routes||c.vars||c.env||c.previews||c.assets||c.services?.length!==1||c.services[0].binding!=='ALOHA_WORKSPACE'||c.services[0].service!=='aloha-app-settings'||c.services[0].entrypoint!=='WorkspaceReader'||c.worker_loaders?.length!==1||c.worker_loaders[0].binding!=='LOADER'||c.durable_objects?.bindings?.length!==1||c.durable_objects.bindings[0].name!=='RUNNERS'||c.durable_objects.bindings[0].class_name!=='AppRunner'||c.migrations?.length!==1||c.migrations[0].tag!=='v1'||JSON.stringify(c.migrations[0].new_sqlite_classes)!=='["AppRunner"]')throw Error('Unsafe Host configuration');
+}
