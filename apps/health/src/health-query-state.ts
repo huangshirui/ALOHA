@@ -1,5 +1,7 @@
 /** Health-local session projection cache. Cache freshness never grants authority. */
 export const HEALTH_STALE_MS=120_000
+/** Foreground scope uncertainty policy, independent of result freshness; not an authorization grant. */
+export const HEALTH_SCOPE_RECHECK_MS=10*60_000
 export const HEALTH_GC_MS=900_000
 export const HEALTH_REFRESH_PAGES=6
 export type QueryTag='concern'|'metric'|'observation'|'event'|'document'|'regimen'|'assessment'|'relation'|'presentation'

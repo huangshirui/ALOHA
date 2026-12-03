@@ -17,6 +17,9 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false){
   ].map(([date,value],i)=>({...observation('metric_fake_0'),id:'trend_fake_'+i,observedDate:date,valueNumber:value,status:'final'}))
   const requests:{path:string;cursor:string|null;search:string|null}[]=[]
   let releaseWorkspace=()=>{}
+  let scopeGate:Promise<void>|null=null
+  let scopeFailure=0
+  let scopePersonId=personId
   const workspaceGate=holdWorkspace?new Promise<void>(resolve=>{releaseWorkspace=resolve}):Promise.resolve()
   let releaseFocus=()=>{}
   const focusGate=new Promise<void>(resolve=>{releaseFocus=resolve})
@@ -34,9 +37,9 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false){
     const cursor=url.searchParams.get('cursor'),search=url.searchParams.get('search')
     requests.push({path,cursor,search})
     const reply=(data:unknown)=>route.fulfill({json:{data}})
-    if(path.endsWith('/workspace')){await workspaceGate;return reply({status:'bound',space,spaces:[space]})}
+    if(path.endsWith('/workspace')){await workspaceGate;if(scopeGate)await scopeGate;if(scopeFailure)return route.fulfill({status:scopeFailure,json:{error:'fixture'}});return reply({status:'bound',space,spaces:[space]})}
     if(path.endsWith('/profile'))return reply({displayName:'Synthetic',avatarUrl:null})
-    if(path.endsWith('/own-person'))return reply({personId})
+    if(path.endsWith('/own-person'))return reply({personId:scopePersonId})
     if(path.endsWith('/snapshot')){
       await focusGate
       return reply({personId,models:{health_concern:[concern]},presentation:{items:[]}})
@@ -87,6 +90,11 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false){
   })
   return {
     releaseWorkspace,releaseFocus,releaseRelations,
+    workspaceReads:()=>requests.filter(r=>r.path.endsWith('/workspace')).length,
+    personReads:()=>requests.filter(r=>r.path.endsWith('/own-person')).length,
+    holdScope:()=>{let release=()=>{};scopeGate=new Promise<void>(resolve=>{release=resolve});return ()=>{scopeGate=null;release()}},
+    failScope:(status:number)=>{scopeFailure=status},
+    changeScopePerson:()=>{scopePersonId='per_other_fake'},
     failRelations:(status:number)=>{relationFailure=status},
     relationReads:()=>requests.filter(r=>r.path.endsWith('/relations')).length,
     metricReads:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).length,
@@ -507,4 +515,127 @@ test('metric recency ordering and actual reference evidence across pages',async(
   await page.getByRole('button',{name:/超出范围/}).click()
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('合成指标 21')
+})
+
+
+/** Advance only the application clock, without waiting for real background time. */
+async function foregroundAfter(page:Page,ms:number){
+  await page.evaluate(elapsed=>{
+    const now=Date.now.bind(Date)
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'})
+    document.dispatchEvent(new Event('visibilitychange'))
+    Date.now=()=>now()+elapsed
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'})
+    document.dispatchEvent(new Event('visibilitychange'))
+  },ms)
+}
+
+test('foreground fresh view is a no-op and stale metric data refreshes without hiding content',async({page})=>{
+  const fake=await fixture(page)
+  fake.releaseFocus()
+  await page.goto('/health/')
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  await page.getByRole('navigation',{name:'身体页面导航'}).getByRole('button',{name:'指标',exact:true}).click()
+  const sort=page.getByRole('combobox',{name:'健康指标排序'})
+  const search=page.getByRole('textbox',{name:'搜索当前内容'})
+  const rows=page.locator('.metric-list-row')
+  await expect(rows).toHaveCount(22)
+  await sort.selectOption('old')
+  await search.fill('合成指标')
+  await expect(rows).toHaveCount(22)
+  await expect(page.getByRole('button',{name:'刷新当前页面',exact:true})).toBeEnabled()
+  const reads=fake.metricReads(),scopes=fake.workspaceReads(),persons=fake.personReads()
+  await foregroundAfter(page,30_000)
+  await expect(rows).toHaveCount(22)
+  await expect(page.locator('.health-scope-layout')).toHaveCount(0)
+  expect(fake.metricReads()).toBe(reads)
+  expect(fake.workspaceReads()).toBe(scopes)
+  const release=fake.holdMetric()
+  await foregroundAfter(page,150_000)
+  await expect.poll(()=>fake.metricReads()).toBeGreaterThan(reads)
+  await expect(page.getByText('正在更新当前页面…')).toBeVisible()
+  await expect(rows).toHaveCount(22)
+  await expect(page.locator('.health-scope-layout,.health-skeleton')).toHaveCount(0)
+  await expect(search).toHaveValue('合成指标')
+  await expect(sort).toHaveValue('old')
+  expect(fake.workspaceReads()).toBe(scopes)
+  expect(fake.personReads()).toBe(persons)
+  release()
+  await expect(page.getByRole('button',{name:'刷新当前页面',exact:true})).toBeEnabled()
+  await expect(rows).toHaveCount(22)
+})
+
+test('long background uses layout-matched private-free verification for every body tab and metric detail',async({page})=>{
+  const fake=await fixture(page)
+  fake.releaseFocus()
+  await page.goto('/health/')
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  const tabs=page.getByRole('navigation',{name:'身体页面导航'})
+  const ready=()=>expect(page.getByRole('button',{name:'刷新当前页面',exact:true})).toBeEnabled()
+  for(const [name,selector] of [['关注','.body-overview'],['指标','.health-skeleton'],['时间线','.timeline-placeholder'],['资料','.health-skeleton'],['干预','.health-skeleton']]){
+    await tabs.getByRole('button',{name,exact:true}).click()
+    await ready()
+    const release=fake.holdScope(),before=fake.workspaceReads()
+    await foregroundAfter(page,660_000)
+    const gate=page.locator('.health-scope-layout')
+    await expect(gate).toBeVisible()
+    await expect(gate.getByRole('heading',{name:'身体健康',exact:true})).toBeVisible()
+    await expect(gate.getByRole('button',{name,exact:true})).toBeDisabled()
+    await expect(gate.locator(selector)).toBeVisible()
+    const geometry=await gate.locator(selector).evaluate(el=>({width:el.getBoundingClientRect().width,parent:el.closest('.health-scope-layout')!.getBoundingClientRect().width}))
+    expect(geometry.width).toBeGreaterThan(geometry.parent*.8)
+    await expect(page.locator('.health-entry-state')).toHaveCount(0)
+    await expect(page.getByText('合成关注',{exact:true})).toHaveCount(0)
+    await expect(page.getByText('合成指标 21',{exact:true})).toHaveCount(0)
+    await expect.poll(()=>fake.workspaceReads()).toBe(before+1)
+    release()
+    await expect(gate).toHaveCount(0)
+    await ready()
+  }
+  await tabs.getByRole('button',{name:'指标',exact:true}).click()
+  await page.locator('.metric-row-open').filter({hasText:'合成指标 21'}).click()
+  await ready()
+  const release=fake.holdScope()
+  await foregroundAfter(page,660_000)
+  const gate=page.locator('.health-scope-layout')
+  await expect(gate.locator('.metric-detail-layout')).toBeVisible()
+  await expect(gate.getByRole('heading',{name:'健康指标',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'合成指标 21',exact:true})).toHaveCount(0)
+  release()
+  await expect(page.getByRole('heading',{name:'合成指标 21',exact:true})).toBeVisible()
+  await ready()
+})
+
+test('foreground preserves draft without ordinary refresh, but hides it for uncertain scope and clears on denial',async({page})=>{
+  const fake=await fixture(page)
+  fake.releaseFocus()
+  await page.goto('/health/')
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  await page.getByRole('navigation',{name:'身体页面导航'}).getByRole('button',{name:'指标',exact:true}).click()
+  await page.locator('.metric-row-open').filter({hasText:'合成指标 21'}).click()
+  await expect(page.getByRole('button',{name:'刷新当前页面',exact:true})).toBeEnabled()
+  await page.getByRole('button',{name:'修改记录'}).click()
+  const input=page.getByPlaceholder('例如：静息心率')
+  await input.fill('Synthetic private draft')
+  const reads=fake.metricReads(),scopes=fake.workspaceReads()
+  await foregroundAfter(page,180_000)
+  await expect(input).toHaveValue('Synthetic private draft')
+  expect(fake.workspaceReads()).toBe(scopes)
+  expect(fake.metricReads()).toBe(reads)
+  let release=fake.holdScope()
+  await foregroundAfter(page,660_000)
+  await expect(page.locator('.health-scope-layout')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(input).toHaveCount(0)
+  release()
+  await expect(input).toHaveValue('Synthetic private draft')
+  release=fake.holdScope()
+  fake.changeScopePerson()
+  await foregroundAfter(page,660_000)
+  await expect(page.locator('.health-scope-layout')).toBeVisible()
+  await expect(input).toHaveCount(0)
+  release()
+  await expect(page.getByText(/当前用户没有该空间或模型的访问权限/)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('合成指标 21',{exact:true})).toHaveCount(0)
 })

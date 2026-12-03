@@ -31,7 +31,7 @@ withDefaults(defineProps<{label:string;rows?:number;variant?:'row'|'list'|'metri
   </div>
 </template>
 <style scoped>
-.health-skeleton{display:grid;min-width:0}
+.health-skeleton{display:grid;width:100%;min-width:0}
 .health-skeleton:has(.list-row){gap:.65rem}
 .skeleton-block,.skeleton-lines i,.skeleton-value i,.skeleton-chip,.skeleton-arrow,.skeleton-card-title,.skeleton-reading,.skeleton-caption,.skeleton-trend-switch i{display:block;background:var(--health-border);border-radius:.35rem;animation:health-skeleton-pulse 1.5s ease-in-out infinite alternate}
 .skeleton-lines{display:grid;gap:.45rem;flex:1;min-width:0}
