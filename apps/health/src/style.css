@@ -696,8 +696,6 @@
 .toast-error {background:var(--health-ink);color:var(--health-surface)}
 
 /* Shared data-status line: reserved height avoids layout jumps on refresh. */
-.health-query-status{min-height:1.15rem;margin:-.1rem 0 .45rem;color:var(--health-muted);font-size:var(--health-type-caption);line-height:1.4}
-.health-query-status [role=alert]{color:var(--health-danger)}
 
 /* Metric recency and comparison evidence; keep record navigation separate from the evidence action. */
 .metric-list-row {gap:.4rem;}
@@ -712,16 +710,17 @@
 /* Keep routine read status in the subnavigation row; only errors can expand. */
 .health-shell .body-nav-status {display:flex;align-items:center;gap:.5rem 1rem;flex-wrap:wrap;border-bottom:1px solid var(--health-border);margin-bottom:var(--health-space-3);}
 .health-shell .body-nav-status .sub-navigation {flex:1 1 auto;min-width:0;border-bottom:0;margin-bottom:0;}
-.body-read-status {flex:0 1 auto;min-width:0;margin-inline-start:auto;color:var(--health-muted);font-size:var(--health-type-caption);line-height:1.4;overflow-wrap:anywhere;}
-.body-read-status [role=alert] {color:var(--health-danger);}
+.body-read-status {flex:0 1 auto;min-width:0;margin-inline-start:auto;}
+.body-read-status.has-problem {flex:1 1 100%;padding-bottom:.35rem;}
 .health-shell .body-list-toolbar {flex-wrap:wrap;gap:.45rem .75rem;}
 .body-list-toolbar .search-field {flex:1 1 12rem;min-width:0;}
 .body-list-toolbar .health-filter-bar {flex:0 1 auto;margin-inline-start:auto;}
 @media(max-width:47.999rem){
   .health-shell .body-nav-status {gap:0 .5rem;margin-bottom:var(--health-space-3);}
-  .health-shell .body-nav-status .sub-navigation {flex:1 1 100%;}
-  .body-read-status:not(:empty) {padding-block:0 .3rem;}
-  .body-list-toolbar .search-field {flex:1 1 100%;}
+  .health-shell .body-nav-status .sub-navigation {flex:1 1 10rem;gap:.5rem;}
+  .body-read-status {white-space:nowrap;}
+  .body-read-status.has-problem {white-space:normal;}
+  .body-list-toolbar .search-field {flex:1 1 9rem;}
   .body-list-toolbar .health-filter-bar {margin-inline-start:0;gap:.2rem;}
   .health-filter-bar button {padding:.42rem .65rem;}
 }

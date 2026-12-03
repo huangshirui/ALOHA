@@ -33,6 +33,7 @@ import HealthReferenceSelect from './components/HealthReferenceSelect.vue'
 import BodyOverview from './components/BodyOverview.vue'
 import HealthTimeline from './components/HealthTimeline.vue'
 import HealthTimelineFilters from './components/HealthTimelineFilters.vue'
+import HealthReadStatus from './components/HealthReadStatus.vue'
 import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
@@ -1209,6 +1210,7 @@ function leaveView(save=true){
   activeRelationCard.value=null;relationLoading.value=false;relationReadState.value='idle';relationReadError.value='';relationError.value='';concernLinks.value=[]
   detailMissing.value=false;viewError.value='';viewUpdatedAt.value=null;viewHasData.value=false;rebuildRequired.value=false
 }
+const readStatusText=computed(()=>viewRefreshing.value||relationLoading.value&&relationReadState.value==='ready'?'正在更新当前页面…':viewUpdatedAt.value!==null?'最近读取 '+new Date(viewUpdatedAt.value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'')
 const viewBusy=computed(()=>viewRefreshing.value||liveStatus.value==='loading'||pagedLoadingMore.value||metricSummaryLoading.value||timelineLoading.value||metricHistoryLoading.value||metricTrendLoading.value||relationLoading.value||Object.values(concernRefreshing).some(Boolean)||documentRelatedState.value==='loading'||documentRelatedRefreshing.value)
 async function activateHealthView(force=false,rebuild=false){
   if(!liveMode||!selectedSpaceId.value||activeTab.value!=='body')return
@@ -1800,14 +1802,14 @@ function detailName(kind: HealthKind,record:any) {
         <section v-if="liveMode&&liveStatus!=='error'&&(scopeChecking||!selectedSpaceId)&&activeTab==='body'" class="body-view health-scope-layout" aria-busy="true">
           <HealthPageHeader :title="selected?kindLabel[selected.kind]:'身体健康'" :subtitle="selected?undefined:'健康问题、指标、事件与资料'"
             :agent-enabled="false" refresh-enabled refresh-disabled>
+            <template v-if="selected" #read-status><HealthReadStatus class="header-read-status" text="正在验证访问权限…"/></template>
             <template #actions>
               <button class="primary-button" type="button" disabled><Plus :size="17"/>{{ selected?'记录操作':bodyCreateAction.label }}</button>
             </template>
           </HealthPageHeader>
           <div v-if="!selected" class="body-nav-status"><nav class="sub-navigation" aria-label="身体页面导航">
             <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" disabled>{{ item.title }}</button>
-          </nav><span class="body-read-status" role="status">正在验证访问权限…</span></div>
-          <div v-else class="health-query-status" role="status">正在验证访问权限…</div>
+          </nav><HealthReadStatus class="body-read-status" text="正在验证访问权限…"/></div>
           <HealthSkeleton v-if="selected" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在验证记录访问权限" :rows="3"/>
           <div v-else-if="bodyTab==='focus'" class="body-overview">
             <BodyOverview :concerns="[]" :bindings="[]" :attention-by-concern="{}"
@@ -1897,13 +1899,9 @@ function detailName(kind: HealthKind,record:any) {
                 <button type="button" class="icon-button destructive" :title="liveMode?'删除健康记录':'删除演示记录'"
                   :aria-label="liveMode?'删除健康记录':'删除演示记录'" :disabled="deleting||saving" :aria-busy="deleting" @click="removeCurrent"><Trash2 :size="18"/></button>
               </template>
+              <template v-if="liveMode&&!viewError&&!rebuildRequired" #read-status><HealthReadStatus class="header-read-status" :text="readStatusText"/></template>
+              <template v-if="liveMode&&(viewError||rebuildRequired)" #read-problem><HealthReadStatus class="header-read-problem" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></template>
             </HealthPageHeader>
-            <div v-if="liveMode" class="health-query-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div>
             <HealthSkeleton v-if="liveMode&&liveStatus==='loading'&&!viewHasData" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在加载记录详情" :rows="3"/>
             <div v-else-if="selected.kind==='concern'" class="detail-columns concern-detail">
               <!-- Four product-purpose cards. Relation management is hidden by default,
@@ -2179,13 +2177,10 @@ function detailName(kind: HealthKind,record:any) {
           </template>
 
           <template v-else-if="selected&&liveMode">
-            <HealthPageHeader title="记录详情" can-back :agent-open="agentOpen" :agent-enabled="false" :refresh-enabled="liveMode" :refreshing="viewBusy" @refresh="refreshCurrentView()" @back="back"/>
-            <div v-if="liveMode" class="health-query-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div>
+            <HealthPageHeader title="记录详情" can-back :agent-open="agentOpen" :agent-enabled="false" :refresh-enabled="liveMode" :refreshing="viewBusy" @refresh="refreshCurrentView()" @back="back">
+              <template v-if="liveMode&&!viewError&&!rebuildRequired" #read-status><HealthReadStatus class="header-read-status" :text="readStatusText"/></template>
+              <template v-if="liveMode&&(viewError||rebuildRequired)" #read-problem><HealthReadStatus class="header-read-problem" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></template>
+            </HealthPageHeader>
             <HealthSkeleton v-if="liveStatus==='loading'" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在加载记录详情" :rows="3"/>
             <p v-else-if="detailMissing" class="empty-inline">此记录当前不可见或已删除。</p>
           </template>
@@ -2207,12 +2202,7 @@ function detailName(kind: HealthKind,record:any) {
             <div class="body-nav-status"><nav class="sub-navigation" aria-label="身体页面导航">
               <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" @click="changeBodyTab(item.id)">{{ item.title }}</button>
             </nav>
-            <div v-if="liveMode" class="body-read-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div></div>
+            <HealthReadStatus v-if="liveMode" class="body-read-status" :text="readStatusText" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></div>
             <div v-if="bodyTab==='focus'" class="body-overview">
               <BodyOverview
                 :concerns="focusConcerns"

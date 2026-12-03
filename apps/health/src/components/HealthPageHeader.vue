@@ -45,6 +45,7 @@ onUnmounted(() => window.removeEventListener('scroll', updateScrollState))
             <span v-if="context" class="health-page-context">{{ context }}</span>
           </div>
           <p v-if="subtitle" class="health-page-subtitle" :title="subtitle">{{ subtitle }}</p>
+          <slot name="read-status"/>
         </div>
       </div>
     </div>
@@ -62,6 +63,7 @@ onUnmounted(() => window.removeEventListener('scroll', updateScrollState))
         <Sparkles :size="17"/><span>问问 Health</span>
       </button>
     </div>
+    <slot name="read-problem"/>
   </header>
 </template>
 
@@ -112,6 +114,8 @@ onUnmounted(() => window.removeEventListener('scroll', updateScrollState))
 .health-page-context { color:var(--health-muted);font-size:var(--health-type-caption);font-weight:600;white-space:nowrap; }
 .health-page-subtitle { margin:0;color:var(--health-muted);font-size:var(--health-type-caption);line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .health-page-back { flex:none;display:grid;place-items:center;width:2.35rem;height:2.35rem;border:0;background:transparent;color:var(--health-brand-strong);border-radius:var(--health-radius-control); }
+:slotted(.header-read-status) {font-weight:400;}
+:slotted(.header-read-problem) {grid-column:1 / -1;}
 .health-page-back:hover { background:var(--health-brand-subtle); }
 .health-page-toolbar { display:flex;align-items:center;gap:.4rem;flex:none;min-width:0; }
 .health-page-ask { display:inline-flex;align-items:center;justify-content:center;gap:.4rem;min-height:var(--aloha-control-sm);padding:.43rem .75rem;border:1px solid var(--health-brand);border-radius:var(--health-radius-pill);background:var(--health-brand-subtle);color:var(--health-brand-strong);font-size:var(--health-type-label);font-weight:650;white-space:nowrap; }
