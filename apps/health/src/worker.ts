@@ -735,7 +735,9 @@ async function handleRegimenWork(request:Request,fetchImpl:Fetcher,core:string,b
       if([...params.keys()].some(k=>k!=='cursor'||params.getAll(k).length!==1))return json('invalid_work_query',422)
       const cursor=params.get('cursor')
       if(cursor!==null&&(!cursor||cursor.length>4096))return json('invalid_work_query',422)
-      const query=new URLSearchParams({sourceModelKey:'health_regimen',sourceRecordId:regimenId,targetModelKey:'health_document',predicate:'relates_to',hydrate:'target',limit:'40'})
+      // Core requires a complete modelKey/recordId pair for each endpoint.
+      // List the exact source's edges, then project only document targets.
+      const query=new URLSearchParams({sourceModelKey:'health_regimen',sourceRecordId:regimenId,predicate:'relates_to',hydrate:'target',limit:'40'})
       if(cursor)query.set('cursor',cursor)
       const response=await send(fetchImpl,core+path+'?'+query,{method:'GET',headers})
       if(!response.ok)return proxyResponse(response)
@@ -744,7 +746,12 @@ async function handleRegimenWork(request:Request,fetchImpl:Fetcher,core:string,b
         !(p.data.nextCursor===null||typeof p.data.nextCursor==='string'))return json('invalid_relation_response',502)
       const items:unknown[]=[]
       for(const edge of p.data.items){
-        if(!validEdge(edge)||!object(edge.target)||!object(edge.targetRecord)||edge.targetRecord.id!==edge.target.recordId)
+        if(!object(edge)||typeof edge.id!=='string'||edge.predicate!=='relates_to'||
+          !object(edge.source)||edge.source.kind!=='record'||edge.source.modelKey!=='health_regimen'||edge.source.recordId!==regimenId||
+          !object(edge.target)||edge.target.kind!=='record'||typeof edge.target.modelKey!=='string'||typeof edge.target.recordId!=='string')
+          return json('invalid_relation_response',502)
+        if(edge.target.modelKey!=='health_document')continue
+        if(!validEdge(edge)||!object(edge.targetRecord)||edge.targetRecord.id!==edge.target.recordId)
           return json('invalid_relation_response',502)
         if(edge.targetRecord.subjectPersonId!==scope.personId)continue
         items.push({id:edge.id,documentId:edge.target.recordId,title:edge.targetRecord.title,issuedDate:edge.targetRecord.issuedDate})

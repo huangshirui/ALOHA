@@ -785,7 +785,7 @@ describe('HealthRegimen owned work BFF (synthetic)',()=>{
   const subject={kind:'record',modelKey:'health_regimen',recordId:'rec_regimen'}
   const task={id:'rec_task',version:2,name:'Synthetic reminder',status:'pending',subject}
   const edge={id:'rel_synthetic',source:subject,predicate:'relates_to',target:{kind:'record',modelKey:'health_document',recordId:'rec_doc'}}
-  function mock(options:{regimenOwner?:string;taskSubject?:string;taskVersion?:number;documentOwner?:string;legacy?:boolean}={}){
+  function mock(options:{regimenOwner?:string;taskSubject?:string;taskVersion?:number;documentOwner?:string;legacy?:boolean;mixedTargets?:boolean;otherOnly?:boolean;invalidSource?:boolean}={}){
     const calls:{path:string;method:string;body?:any;query:URLSearchParams}[]=[]
     const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
       const u=new URL(String(input)),path=u.pathname,method=init?.method??'GET'
@@ -804,7 +804,16 @@ describe('HealthRegimen owned work BFF (synthetic)',()=>{
       if(path.endsWith('/task/records/rec_task')&&method==='GET')return success({...task,version:options.taskVersion??2,subject:{...subject,recordId:options.taskSubject??'rec_regimen'}})
       if(path.endsWith('/task/records/rec_task/actions/complete'))return success({...task,version:3,status:'completed'})
       if(path.endsWith('/health_document/records/rec_doc'))return success({id:'rec_doc',title:'Synthetic report',subjectPersonId:options.documentOwner??'per_self'})
-      if(path.endsWith('/semantic-relations')&&method==='GET')return success({items:[{...edge,targetRecord:{id:'rec_doc',title:'Synthetic report',subjectPersonId:options.documentOwner??'per_self'}}],nextCursor:null})
+      if(path.endsWith('/semantic-relations')&&method==='GET'){
+        // Mirror Core's endpoint pair validation instead of accepting impossible filters.
+        for(const p of ['source','target']){
+          if(!!u.searchParams.get(p+'ModelKey')!==!!u.searchParams.get(p+'RecordId'))
+            return Response.json({error:{code:'INVALID_QUERY',message:'Endpoint selectors must be paired'}},{status:400})
+        }
+        const other={...edge,id:'rel_other',target:{kind:'record',modelKey:'health_event',recordId:'rec_event'},targetRecord:{id:'rec_event',title:'Synthetic event',subjectPersonId:'per_self'}}
+        const document={...edge,source:options.invalidSource?{...subject,recordId:'rec_other'}:subject,targetRecord:{id:'rec_doc',title:'Synthetic report',subjectPersonId:options.documentOwner??'per_self'}}
+        return success({items:options.otherOnly?[other]:options.mixedTargets?[other,document]:[document],nextCursor:options.otherOnly?'synthetic-next':null})
+      }
       if(path.endsWith('/semantic-relations')&&method==='POST')return success(edge)
       if(path.endsWith('/semantic-relations/rel_synthetic')&&method==='GET')return success({...edge,targetRecord:{id:'rec_doc',subjectPersonId:options.documentOwner??'per_self'}})
       if(path.endsWith('/semantic-relations/rel_synthetic')&&method==='DELETE')return new Response(null,{status:204})
@@ -866,6 +875,29 @@ describe('HealthRegimen owned work BFF (synthetic)',()=>{
     expect((await res.json()).data.items).toEqual([{id:'rel_synthetic',documentId:'rec_doc',title:'Synthetic report'}])
     expect((await handleHealthApi(make(prefix+'/documents/rel_synthetic','DELETE',{}),env,f)).status).toBe(204)
     expect(calls.some(c=>c.method==='DELETE'&&c.path.endsWith('/health_document/records/rec_doc'))).toBe(false)
+  })
+  it('queries a complete source pair, omits partial target selectors and projects only documents',async()=>{
+    const {f,calls}=mock({mixedTargets:true})
+    const res=await handleHealthApi(make(prefix+'/documents'),env,f)
+    expect(res.status).toBe(200)
+    expect((await res.json()).data.items).toEqual([{id:'rel_synthetic',documentId:'rec_doc',title:'Synthetic report'}])
+    const q=calls.find(c=>c.path.endsWith('/semantic-relations'))?.query
+    expect(q?.get('sourceModelKey')).toBe('health_regimen')
+    expect(q?.get('sourceRecordId')).toBe('rec_regimen')
+    expect(q?.has('targetModelKey')).toBe(false)
+    expect(q?.has('targetRecordId')).toBe(false)
+    expect(q?.get('predicate')).toBe('relates_to')
+    expect(q?.get('hydrate')).toBe('target')
+  })
+  it('preserves the Core cursor even if a page contains no document targets',async()=>{
+    const {f}=mock({otherOnly:true})
+    const res=await handleHealthApi(make(prefix+'/documents'),env,f)
+    expect(res.status).toBe(200)
+    expect((await res.json()).data).toEqual({personId:'per_self',items:[],nextCursor:'synthetic-next'})
+  })
+  it('rejects an invalid source instead of projecting unrelated documents',async()=>{
+    const {f}=mock({invalidSource:true})
+    expect((await handleHealthApi(make(prefix+'/documents'),env,f)).status).toBe(502)
   })
   it('rejects another person document on create and omits it on read',async()=>{
     const {f,calls}=mock({documentOwner:'per_other'})

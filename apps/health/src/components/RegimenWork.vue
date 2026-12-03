@@ -247,6 +247,7 @@ function removeDoc(row:RegimenDocument){
         <button type="button" class="row-link" @click="emit('openDocument',row.documentId)"><FileText :size="18"/><span class="row-main"><b>{{ row.title }}</b><small>{{ row.issuedDate||'' }}</small></span><ChevronRight :size="16"/></button>
         <button class="icon-button" type="button" aria-label="解除关联" :disabled="busy" @click="removeDoc(row)"><Trash2 :size="16"/></button>
       </div>
+      <p v-if="regions.documents.data&&!regions.documents.error&&!documents.length&&!regions.documents.data.cursor" class="empty-inline">暂无额外关联资料。</p>
       <button v-if="regions.documents.data?.cursor" class="quiet-button" type="button" :disabled="regions.documents.loading||busy" @click="load('documents',true)">加载更多</button>
     </section>
     <p v-if="mutationError&&!sheet" class="form-error" role="alert">{{ mutationError }}</p>
