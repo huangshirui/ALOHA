@@ -1,9 +1,17 @@
 import {test,expect,type Page} from '@playwright/test'
 
 /** No production endpoints, credentials or personal health records. */
-async function fixture(page:Page,withTrend=false,holdWorkspace=false){
+async function fixture(page:Page,withTrend=false,holdWorkspace=false,withRegimen=false){
   const space={id:'spc_fake',name:'Synthetic workspace',role:'owner'}
   const personId='per_fake'
+  const regimen={id:'regimen_fake',spaceId:space.id,modelKey:'health_regimen',version:1,name:'合成健康方案',regimenType:'wellness',instructions:'Synthetic fixture',status:'active',startDate:'2026-01-01'}
+  const workPlans:Record<string,any>[]=[]
+  const workTasks:Record<string,any>[]=[]
+  const workDocs:Record<string,any>[]=[]
+  const contentRows=[{id:'cnt_fake_a',type:'text',title:null,value:'合成补充 A',version:1,sortOrder:0},{id:'cnt_fake_b',type:'text',title:null,value:'合成补充 B',version:1,sortOrder:1024}]
+  let contentWrites=0
+  let contentGate:Promise<void>|null=null
+  const doc={id:'document_fake',spaceId:space.id,modelKey:'health_document',version:1,title:'合成参考资料',issuedDate:'2026-01-01'}
   let metrics=Array.from({length:22},(_,i)=>({
     id:'metric_fake_'+i,spaceId:space.id,modelKey:'health_metric',version:1,
     name:'合成指标 '+String(i+1).padStart(2,'0'),valueType:'number',defaultUnit:'unit',
@@ -51,6 +59,49 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false){
       return reply({items:[{id:'rel_fake',spaceId:space.id,source:{kind:'record',modelKey:'health_concern',recordId:concern.id},predicate:'monitors',target:{kind:'record',modelKey:'health_metric',recordId:metrics[0].id},createdAt:'2026-01-01T00:00:00Z'}]})
     }
     const method=route.request().method()
+    if(withRegimen){
+      if(path.endsWith('/health_regimen/page'))return reply({personId,items:[regimen],nextCursor:null})
+      if(path.endsWith('/health_regimen/selected-records'))return reply({personId,items:[regimen]})
+      if(path.endsWith('/health_document/page'))return reply({personId,items:[doc],nextCursor:null})
+      const contentRoot='/health_regimen/records/'+regimen.id+'/content'
+      if(path.endsWith(contentRoot)&&method==='GET')return reply({enabled:true,items:[...contentRows].sort((a,b)=>a.sortOrder-b.sortOrder),nextCursor:null})
+      if(path.includes(contentRoot+'/')&&method==='PATCH'){
+        contentWrites++
+        if(contentGate)await contentGate
+        const row=contentRows.find(r=>path.endsWith('/'+r.id))
+        const fields=route.request().postDataJSON()
+        if(!row||fields.version!==row.version)return route.fulfill({status:409,json:{error:'fixture'}})
+        Object.assign(row,fields,{version:row.version+1})
+        return reply(row)
+      }
+      const prefix='/regimens/'+regimen.id
+      if(path.endsWith(prefix+'/plans')){
+        if(method==='GET')return reply({personId,items:workPlans,nextCursor:null})
+        const fields=route.request().postDataJSON()
+        const plan={id:'plan_fake',version:1,status:'active',name:fields.name,firstDueDate:fields.firstDueDate,recurrence:{mode:'after_completion',interval:{value:fields.interval,unit:fields.frequency}}}
+        workPlans.push(plan)
+        // Synthetic BFF fixture: represents a Core-generated Task, not an actual recurrence test.
+        workTasks.push({id:'task_fake',version:1,status:'pending',name:fields.name,dueDate:fields.firstDueDate})
+        return reply(plan)
+      }
+      if(path.endsWith(prefix+'/tasks')){
+        if(method==='GET'){
+          const status=url.searchParams.get('status')
+          return reply({personId,items:workTasks.filter(t=>status==='all'||t.status===status),nextCursor:null})
+        }
+        const fields=route.request().postDataJSON()
+        const task={...fields,id:'task_once',version:1,status:'pending'};workTasks.push(task);return reply(task)
+      }
+      if(path.endsWith(prefix+'/tasks/task_fake/actions/complete')){
+        const task=workTasks.find(t=>t.id==='task_fake')!
+        Object.assign(task,{version:task.version+1,status:'completed'});return reply(task)
+      }
+      if(path.endsWith(prefix+'/documents')){
+        if(method==='GET')return reply({personId,items:workDocs,nextCursor:null})
+        const linked={id:'rel_document_fake',documentId:doc.id,title:doc.title,issuedDate:doc.issuedDate}
+        workDocs.push(linked);return reply(linked)
+      }
+    }
     const metricRecord=path.match(/\/health_metric\/records\/([^/]+)$/)
     const assessmentRecord=path.match(/\/health_assessment\/records\/([^/]+)$/)
     if(method==='DELETE'&&(metricRecord||assessmentRecord)){
@@ -100,6 +151,9 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false){
     metricReads:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).length,
     metricCursors:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).map(r=>r.cursor),
     metricSummaryReads:()=>requests.filter(r=>r.path.endsWith('/metric-summaries')).length,
+    contentReads:()=>requests.filter(r=>r.path.endsWith('/content')).length,
+    contentWrites:()=>contentWrites,
+    holdContent:()=>{let release=()=>{};contentGate=new Promise<void>(resolve=>{release=resolve});return ()=>{contentGate=null;release()}},
     failMetric:(status:number)=>{metricFailure=status},
     failAssessment:(status:number)=>{assessmentFailure=status},
     failDelete:(status:number)=>{deleteFailure=status},
@@ -233,7 +287,15 @@ test('concern groups never claim empty before completion and keep last success o
   fake.releaseRelations()
   const metric=page.locator('.concern-metric-link').filter({hasText:'合成指标 01'})
   await expect(metric).toBeVisible()
-  await expect(page.getByText('尚无关联测量记录。')).toBeVisible()
+  await expect(page.getByText('尚无关联测量记录。')).toHaveCount(0)
+  await expect(metric).toContainText('合成指标 01')
+  const addMeasurement=page.getByRole('button',{name:'添加测量：合成指标 01'})
+  await expect(addMeasurement).toBeVisible()
+  await addMeasurement.click()
+  await expect(page.locator('.metric-selector-field > span.metric-picker-toggle')).toHaveText('合成指标 01')
+  await expect(page.locator('button[aria-controls="health-metric-options"]')).toHaveCount(0)
+  await expect(page.getByLabel('单位',{exact:true})).toHaveValue('unit')
+  await page.getByRole('button',{name:'取消',exact:true}).click()
   const refresh=page.getByRole('button',{name:'刷新当前页面',exact:true})
   await expect(refresh).toBeEnabled()
   const before=fake.relationReads()
@@ -648,4 +710,63 @@ test('foreground preserves draft without ordinary refresh, but hides it for unce
   await expect(page.getByText(/当前用户没有该空间或模型的访问权限/)).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText('合成指标 01',{exact:true})).toHaveCount(0)
+})
+
+
+test('regimen detail creates a repeating reminder, operates the generated task and links a document',async({page})=>{
+  const fake=await fixture(page,false,false,true)
+  await page.goto('/health/')
+  fake.releaseFocus()
+  await expect(page.getByText('合成关注',{exact:true}).first()).toBeVisible()
+  await page.getByRole('navigation',{name:'身体页面导航'}).getByRole('button',{name:'干预',exact:true}).click()
+  await page.getByRole('button').filter({hasText:'合成健康方案'}).click()
+  await expect(page.getByRole('heading',{name:'提醒计划',exact:true})).toBeVisible()
+  await expect(page.getByText('首次执行',{exact:true})).toHaveCount(0)
+  await expect(page.getByText('来源资料',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'添加提醒',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'编辑提醒'})
+  await dialog.getByLabel('名称',{exact:true}).fill('合成重复提醒')
+  await dialog.getByLabel('重复方式').selectOption('after_completion')
+  await dialog.getByLabel('间隔').fill('25')
+  await dialog.getByRole('button',{name:'保存',exact:true}).click()
+  await expect(dialog).toHaveCount(0)
+  const tasks=page.locator('.ui-card').filter({has:page.getByRole('heading',{name:'关联待办',exact:true})})
+  await expect(tasks.getByText('合成重复提醒',{exact:true})).toBeVisible()
+  await tasks.getByRole('button',{name:'完成',exact:true}).click()
+  await expect(tasks.getByText('合成重复提醒',{exact:true})).toHaveCount(0)
+  await tasks.getByRole('button',{name:'已完成',exact:true}).click()
+  await expect(tasks.getByText('合成重复提醒',{exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'关联资料',exact:true}).click()
+  const picker=page.getByRole('dialog',{name:'关联健康资料'})
+  await picker.getByRole('checkbox',{name:'合成参考资料'}).check()
+  await picker.getByRole('button',{name:'关联所选资料（1）'}).click()
+  await expect(picker).toHaveCount(0)
+  await expect(page.getByRole('button').filter({hasText:'合成参考资料'})).toBeVisible()
+})
+
+test('shared Content is lazy and applies order before background writes return',async({page})=>{
+  const fake=await fixture(page,false,false,true)
+  fake.releaseFocus()
+  await page.goto('/health/')
+  await page.getByText('合成关注',{exact:true}).first().waitFor()
+  await page.getByRole('navigation',{name:'身体页面导航'}).getByRole('button',{name:'干预',exact:true}).click()
+  await page.getByRole('button').filter({hasText:'合成健康方案'}).click()
+  const content=page.locator('.record-content')
+  await expect(content.getByRole('button',{name:'补充内容',exact:true})).toBeVisible()
+  expect(fake.contentReads()).toBe(0)
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await expect(content.getByText('合成补充 A',{exact:true})).toBeVisible()
+  await content.getByRole('button',{name:'编辑',exact:true}).click()
+  const release=fake.holdContent()
+  try{
+    await content.locator('.content-entry').last().getByRole('button',{name:'向上移动',exact:true}).click()
+    await expect(content.locator('.content-entry').first()).toContainText('合成补充 B')
+    await expect.poll(()=>fake.contentWrites()).toBeGreaterThan(0)
+    await expect(content.getByRole('button',{name:'完成编辑',exact:true})).toBeDisabled()
+  }finally{release()}
+  await expect(content.getByRole('button',{name:'完成编辑',exact:true})).toBeEnabled()
+  await content.getByRole('button',{name:'完成编辑',exact:true}).click()
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await expect(content.locator('.content-entry').first()).toContainText('合成补充 B')
 })

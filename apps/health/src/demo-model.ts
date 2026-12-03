@@ -84,8 +84,7 @@ export interface Regimen extends SharedRecord {
   sourceDocumentId: string
   sourceNote: string
   notes: string
-  recurrence: 'none' | 'daily' | 'weekly' // UI facade for platform recurrence_rule
-  firstDueDate: string
+  legacyRecurrence?: boolean // read-only migration warning; never serialized
 }
 export interface DemoData {
   concerns: Concern[]
@@ -142,12 +141,8 @@ export function validateEventTime(start: string, end: string): string | null {
   if (end <= start) return '结束时间必须晚于开始时间'
   return null
 }
-export function validateRegimen(start: string, end: string, repeat: Regimen['recurrence'], first: string): string | null {
-  const periodError = validatePeriod(start, end)
-  if (periodError) return periodError
-  if (repeat !== 'none' && !first) return '设置重复计划时，请选择首次执行日期'
-  if (repeat !== 'none' && first && end && first > end) return '首次执行日期不能晚于结束日期'
-  return null
+export function validateRegimen(start: string, end: string): string | null {
+  return validatePeriod(start, end)
 }
 export function validateConcern(onset: string, resolved: string): string | null {
   return validatePeriod(onset, resolved)
@@ -167,7 +162,7 @@ export function makeEmpty(kind: HealthKind, date: string): Record<string, unknow
     case 'event': return { eventType:'visit',summary:'',date,timeStart:'',timeEnd:'',location:'',description:'',status:'active',concernIds:[] }
     case 'document': return { title:'',documentType:'lab_report',issuedDate:date,issuerName:'',eventId:'',fileName:'',notes:'',concernIds:[] }
     case 'assessment': return { title:'',content:'',assessedDate:date,status:'final',sourceNote:'',notes:'',basisIds:[],concernIds:[] }
-    case 'regimen': return { name:'',regimenType:'wellness',instructions:'',startDate:date,endDate:'',status:'active',sourceDocumentId:'',sourceNote:'',notes:'',recurrence:'none',firstDueDate:'',concernIds:[] }
+    case 'regimen': return { name:'',regimenType:'wellness',instructions:'',startDate:date,endDate:'',status:'active',sourceDocumentId:'',sourceNote:'',notes:'',concernIds:[] }
   }
 }
 
@@ -200,7 +195,7 @@ export function seedDemo(): DemoData {
       { id:'a-1',title:'阶段记录回顾',content:'这是一段演示文字，用于展示评估和来源记录的区别；不构成医学建议。',assessedDate:'2026-10-20',status:'final',sourceNote:'仅用于产品演示',notes:'',basisIds:['d-1','o-3'],concernIds:['c-1'] },
     ],
     regimens: [
-      { id:'r-1',name:'每周轻活动计划',regimenType:'rehabilitation',instructions:'根据当天身体感受安排轻量活动，必要时调整。',startDate:'2026-10-01',endDate:'',status:'active',sourceDocumentId:'',sourceNote:'演示计划',notes:'',recurrence:'weekly',firstDueDate:'2026-10-02',concernIds:['c-2'] },
+      { id:'r-1',name:'每周轻活动计划',regimenType:'rehabilitation',instructions:'根据当天身体感受安排轻量活动，必要时调整。',startDate:'2026-10-01',endDate:'',status:'active',sourceDocumentId:'',sourceNote:'演示计划',notes:'',concernIds:['c-2'] },
     ],
   }
 }

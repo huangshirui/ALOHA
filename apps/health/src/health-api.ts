@@ -239,3 +239,83 @@ export function saveHealthDocument(file:HealthDocumentFile):void{
 export async function downloadHealthDocument(spaceId:string,recordId:string):Promise<void>{
   saveHealthDocument(await readHealthDocument(spaceId,recordId))
 }
+
+/** Regimen-scoped work: the BFF derives subject and own Person, never the client. */
+export type RegimenTask={id:string;version:number;name:string;description?:string|null;dueDate:string|null;
+  status:'pending'|'completed'|'cancelled';completedAt?:string|null;recurrenceOccurrenceId?:string|null}
+export type RegimenPlan={id:string;version:number;name:string;description?:string|null;firstDueDate:string;endDate?:string|null;
+  status:'active'|'paused'|'retired';recurrence:Record<string,unknown>}
+export type RegimenDocument={id:string;documentId:string;title:string;issuedDate?:string|null}
+export type RegimenWorkPage<T>={personId:string;items:T[];nextCursor:string|null}
+const regimenPath=(spaceId:string,regimenId:string,kind:'tasks'|'plans'|'documents')=>
+  '/spaces/'+encodeURIComponent(spaceId)+'/regimens/'+encodeURIComponent(regimenId)+'/'+kind
+export const listRegimenWork=<T>(spaceId:string,regimenId:string,kind:'tasks'|'plans'|'documents',params:URLSearchParams,signal?:AbortSignal)=>
+  api<RegimenWorkPage<T>>(regimenPath(spaceId,regimenId,kind)+'?'+params,{signal,cache:'no-store'})
+export const createRegimenWork=(spaceId:string,regimenId:string,kind:'tasks'|'plans',fields:Record<string,unknown>)=>
+  api<RegimenTask|RegimenPlan>(regimenPath(spaceId,regimenId,kind),{method:'POST',body:JSON.stringify(fields)})
+export const editRegimenWork=(spaceId:string,regimenId:string,kind:'tasks'|'plans',id:string,fields:Record<string,unknown>)=>
+  api<RegimenTask|RegimenPlan>(regimenPath(spaceId,regimenId,kind)+'/'+encodeURIComponent(id),{method:'PATCH',body:JSON.stringify(fields)})
+export const actOnRegimenTask=(spaceId:string,regimenId:string,id:string,version:number,action:'complete'|'cancel'|'reopen')=>
+  api<RegimenTask>(regimenPath(spaceId,regimenId,'tasks')+'/'+encodeURIComponent(id)+'/actions/'+action,{method:'POST',body:JSON.stringify({version})})
+export const linkRegimenDocument=(spaceId:string,regimenId:string,targetId:string)=>
+  api<RegimenDocument>(regimenPath(spaceId,regimenId,'documents'),{method:'POST',body:JSON.stringify({targetId})})
+export const unlinkRegimenDocument=(spaceId:string,regimenId:string,id:string)=>
+  api<void>(regimenPath(spaceId,regimenId,'documents')+'/'+encodeURIComponent(id),{method:'DELETE',body:'{}'})
+
+
+/** Content is a parent-owned, independently versioned child resource. */
+export type HealthContentModel='health_event'|'health_regimen'|'health_assessment'
+export type ContentType='text'|'link'|'file'
+export type HealthContentEntry={
+  id:string;type:ContentType;title:string|null;sortOrder:number;version:number;
+  value:string|{url:string}|{fileId:string;name:string;contentType:string;size:number}
+}
+export type HealthContentPage={enabled:boolean;items:HealthContentEntry[];nextCursor:string|null}
+const contentPath=(spaceId:string,model:HealthContentModel,recordId:string)=>
+  recordsPath(spaceId,model)+'/'+encodeURIComponent(recordId)+'/content'
+export const listHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,cursor:string|null,signal?:AbortSignal)=>{
+  const query=new URLSearchParams({limit:'30'})
+  if(cursor)query.set('cursor',cursor)
+  return api<HealthContentPage>(contentPath(spaceId,model,recordId)+'?'+query,{signal,cache:'no-store'})
+}
+export const createHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,fields:Record<string,unknown>)=>
+  api<HealthContentEntry>(contentPath(spaceId,model,recordId),{method:'POST',body:JSON.stringify(fields)})
+export const updateHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,fields:Record<string,unknown>)=>
+  api<HealthContentEntry>(contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id),{method:'PATCH',body:JSON.stringify({...fields,version:entry.version})})
+export const deleteHealthContent=(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry)=>
+  api<void>(contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id),{method:'DELETE',body:JSON.stringify({version:entry.version})})
+export async function uploadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,file:File,sortOrder:number):Promise<HealthContentEntry>{
+  const body=new FormData();body.set('file',file,file.name);body.set('sortOrder',String(sortOrder))
+  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/upload',{method:'POST',body,credentials:'same-origin',cache:'no-store'})
+  if(isAuthenticationRedirect(response))throw new HealthApiError(401,null)
+  if(!response.ok)throw new HealthApiError(response.status,null)
+  const result=await response.json() as {data:HealthContentEntry}
+  if(!result?.data?.id)throw Error('附件保存响应无效')
+  return result.data
+}
+export async function readHealthContentFile(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,signal?:AbortSignal):Promise<HealthDocumentFile>{
+  const response=await authenticatedFetch(base+contentPath(spaceId,model,recordId)+'/'+encodeURIComponent(entry.id)+'/download',{credentials:'same-origin',cache:'no-store',signal})
+  if(isAuthenticationRedirect(response))throw new HealthApiError(401,null)
+  if(!response.ok)throw new HealthApiError(response.status,null)
+  if(!response.body)throw Error('附件为空')
+  const reader=response.body.getReader(),chunks:BlobPart[]=[]
+  let size=0
+  try{
+    while(true){
+      const {done,value}=await reader.read()
+      if(done)break
+      size+=value.byteLength
+      if(size>HEALTH_PREVIEW_MAX_BYTES){await reader.cancel();throw Error('附件超过 15 MB')}
+      chunks.push(new Uint8Array(value))
+    }
+  }finally{reader.releaseLock()}
+  if(!size)throw Error('附件为空')
+  const name=typeof entry.value==='object'&&'name' in entry.value?entry.value.name:'attachment'
+  return {blob:new Blob(chunks,{type:'application/octet-stream'}),name}
+}
+export async function downloadHealthContent(spaceId:string,model:HealthContentModel,recordId:string,entry:HealthContentEntry,signal?:AbortSignal):Promise<void>{
+  saveHealthDocument(await readHealthContentFile(spaceId,model,recordId,entry,signal))
+}
+
+export const actOnRegimenPlan=(spaceId:string,regimenId:string,id:string,version:number,action:'pause'|'resume'|'retire')=>
+  api<RegimenPlan>(regimenPath(spaceId,regimenId,'plans')+'/'+encodeURIComponent(id)+'/actions/'+action,{method:'POST',body:JSON.stringify({version})})

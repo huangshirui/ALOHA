@@ -53,10 +53,11 @@ describe('健康原型：第一批模型的基础验证', () => {
     expect(validateEventTime('15:00','14:00')).not.toBeNull()
     expect(validateEventTime('09:00','10:30')).toBeNull()
   })
-  it('重复健康方案必须有首次执行日，且不晚于结束日', () => {
-    expect(validateRegimen('','', 'daily','')).not.toBeNull()
-    expect(validateRegimen('2026-10-01','2026-10-10','weekly','2026-10-11')).not.toBeNull()
-    expect(validateRegimen('2026-10-01','2026-10-10','weekly','2026-10-05')).toBeNull()
-    expect(validateRegimen('2026-10-02','2026-10-01','none','')).not.toBeNull()
+  it('健康方案只验证生效区间，不包含任务周期字段', () => {
+    expect(validateRegimen('','')).toBeNull()
+    expect(validateRegimen('2026-10-01','2026-10-10')).toBeNull()
+    expect(validateRegimen('2026-10-02','2026-10-01')).not.toBeNull()
+    expect(makeEmpty('regimen','2026-10-01')).not.toHaveProperty('recurrence')
+    expect(makeEmpty('regimen','2026-10-01')).not.toHaveProperty('firstDueDate')
   })
 })

@@ -779,3 +779,165 @@ describe('Health trusted BFF', () => {
   })
 
 })
+
+describe('HealthRegimen owned work BFF (synthetic)',()=>{
+  const prefix='https://health.example.com/health/api/v1/spaces/spc_test/regimens/rec_regimen'
+  const subject={kind:'record',modelKey:'health_regimen',recordId:'rec_regimen'}
+  const task={id:'rec_task',version:2,name:'Synthetic reminder',status:'pending',subject}
+  const edge={id:'rel_synthetic',source:subject,predicate:'relates_to',target:{kind:'record',modelKey:'health_document',recordId:'rec_doc'}}
+  function mock(options:{regimenOwner?:string;taskSubject?:string;taskVersion?:number;documentOwner?:string;legacy?:boolean}={}){
+    const calls:{path:string;method:string;body?:any;query:URLSearchParams}[]=[]
+    const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const u=new URL(String(input)),path=u.pathname,method=init?.method??'GET'
+      const body=init?.body?JSON.parse(String(init.body)):undefined
+      calls.push({path,method,body,query:u.searchParams})
+      if(path==='/internal/v1/access/tokens')return success({accessToken:'synthetic_token'})
+      if(path==='/api/v1/me')return success({principal:{id:'usr_self',type:'user'}})
+      if(path==='/api/v1/spaces/spc_test/members')return success([{userId:'usr_self',personId:'per_self'}])
+      if(path.endsWith('/health_regimen/records/rec_regimen'))return success({id:'rec_regimen',subjectPersonId:options.regimenOwner??'per_self',...(options.legacy?{recurrence:{mode:'calendar'}}:{})})
+      if(path.endsWith('/task/records/query'))return success({items:[{...task,subject:{...subject,recordId:options.taskSubject??'rec_regimen'}}],nextCursor:null})
+      if(path.endsWith('/task_plan/records/query'))return success({items:[],nextCursor:null})
+      if(path.endsWith('/task_plan/records/rec_plan')&&method==='GET')return success({id:'rec_plan',version:2,subject,status:'active'})
+      if(path.endsWith('/task_plan/records/rec_plan/actions/pause'))return success({id:'rec_plan',version:3,subject,status:'paused'})
+      if(path.endsWith('/task_plan/records')&&method==='POST')return success({id:'rec_plan',version:1,...body,status:'active'})
+      if(path.endsWith('/task/records')&&method==='POST')return success({...task,...body,version:1})
+      if(path.endsWith('/task/records/rec_task')&&method==='GET')return success({...task,version:options.taskVersion??2,subject:{...subject,recordId:options.taskSubject??'rec_regimen'}})
+      if(path.endsWith('/task/records/rec_task/actions/complete'))return success({...task,version:3,status:'completed'})
+      if(path.endsWith('/health_document/records/rec_doc'))return success({id:'rec_doc',title:'Synthetic report',subjectPersonId:options.documentOwner??'per_self'})
+      if(path.endsWith('/semantic-relations')&&method==='GET')return success({items:[{...edge,targetRecord:{id:'rec_doc',title:'Synthetic report',subjectPersonId:options.documentOwner??'per_self'}}],nextCursor:null})
+      if(path.endsWith('/semantic-relations')&&method==='POST')return success(edge)
+      if(path.endsWith('/semantic-relations/rel_synthetic')&&method==='GET')return success({...edge,targetRecord:{id:'rec_doc',subjectPersonId:options.documentOwner??'per_self'}})
+      if(path.endsWith('/semantic-relations/rel_synthetic')&&method==='DELETE')return new Response(null,{status:204})
+      throw Error('unexpected synthetic work request '+method+' '+path)
+    })
+    return {f,calls}
+  }
+  it('queries exact linked tasks and preserves canonical cursor',async()=>{
+    const {f,calls}=mock()
+    const res=await handleHealthApi(make(prefix+'/tasks?status=pending'),env,f)
+    expect(res.status).toBe(200)
+    expect((await res.json()).data).toEqual({personId:'per_self',items:[task],nextCursor:null})
+    expect(calls.find(c=>c.path.endsWith('/task/records/query'))?.body.filter).toEqual({and:[{field:'subject',op:'contains',value:subject},{field:'status',op:'eq',value:'pending'}]})
+  })
+  it('creates plans with trusted subject, assignee and canonical recurrence',async()=>{
+    const {f,calls}=mock()
+    const res=await handleHealthApi(make(prefix+'/plans','POST',{name:'Synthetic',firstDueDate:'2026-12-08',mode:'after_completion',frequency:'day',interval:25}),env,f)
+    expect(res.status).toBe(200)
+    expect(calls.find(c=>c.path.endsWith('/task_plan/records'))?.body).toMatchObject({subject,assigneePersonIds:['per_self'],recurrence:{mode:'after_completion',interval:{value:25,unit:'day'}}})
+    expect((await handleHealthApi(make(prefix+'/tasks','POST',{name:'Synthetic',dueDate:'2026-12-08',subject:{...subject,recordId:'rec_other'}}),env,f)).status).toBe(422)
+  })
+  it('rejects non-owned regimen before any work query',async()=>{
+    const {f,calls}=mock({regimenOwner:'per_other'})
+    expect((await handleHealthApi(make(prefix+'/tasks'),env,f)).status).toBe(403)
+    expect(calls.some(c=>c.path.includes('/models/task/'))).toBe(false)
+  })
+  it('rejects a cross-regimen result and a cross-regimen action',async()=>{
+    const {f,calls}=mock({taskSubject:'rec_other'})
+    expect((await handleHealthApi(make(prefix+'/tasks'),env,f)).status).toBe(502)
+    expect((await handleHealthApi(make(prefix+'/tasks/rec_task/actions/complete','POST',{version:2}),env,f)).status).toBe(404)
+    expect(calls.some(c=>c.path.endsWith('/actions/complete'))).toBe(false)
+  })
+  it('rejects stale versions and executes canonical Task actions',async()=>{
+    const {f,calls}=mock()
+    const path=prefix+'/tasks/rec_task/actions/complete'
+    expect((await handleHealthApi(make(path,'POST',{version:1}),env,f)).status).toBe(409)
+    expect(calls.some(c=>c.path.endsWith('/actions/complete'))).toBe(false)
+    const res=await handleHealthApi(make(path,'POST',{version:2}),env,f)
+    expect(res.status).toBe(200)
+    expect((await res.json()).data.status).toBe('completed')
+    expect(calls.find(c=>c.path.endsWith('/actions/complete'))?.body).toEqual({version:2})
+  })
+  it('uses a canonical Plan Action and never a plain status PATCH',async()=>{
+    const {f,calls}=mock()
+    expect((await handleHealthApi(make(prefix+'/plans/rec_plan/actions/pause','POST',{version:2}),env,f)).status).toBe(200)
+    expect(calls.find(c=>c.path.endsWith('/actions/pause'))?.body).toEqual({version:2})
+    expect((await handleHealthApi(make(prefix+'/plans/rec_plan','PATCH',{version:2,status:'paused'}),env,f)).status).toBe(422)
+  })
+  it('blocks work mutations while legacy recurrence still exists',async()=>{
+    const {f,calls}=mock({legacy:true})
+    expect((await handleHealthApi(make(prefix+'/plans','POST',{name:'Synthetic',firstDueDate:'2026-12-08',mode:'after_completion',frequency:'day',interval:25}),env,f)).status).toBe(409)
+    expect(calls.some(c=>c.path.includes('/models/task_plan/'))).toBe(false)
+  })
+  it('links multiple own documents without replacing the source field',async()=>{
+    const {f,calls}=mock()
+    expect((await handleHealthApi(make(prefix+'/documents','POST',{targetId:'rec_doc'}),env,f)).status).toBe(200)
+    expect(calls.find(c=>c.path.endsWith('/semantic-relations')&&c.method==='POST')?.body).toEqual({source:subject,predicate:'relates_to',target:edge.target})
+    const res=await handleHealthApi(make(prefix+'/documents'),env,f)
+    expect((await res.json()).data.items).toEqual([{id:'rel_synthetic',documentId:'rec_doc',title:'Synthetic report'}])
+    expect((await handleHealthApi(make(prefix+'/documents/rel_synthetic','DELETE',{}),env,f)).status).toBe(204)
+    expect(calls.some(c=>c.method==='DELETE'&&c.path.endsWith('/health_document/records/rec_doc'))).toBe(false)
+  })
+  it('rejects another person document on create and omits it on read',async()=>{
+    const {f,calls}=mock({documentOwner:'per_other'})
+    expect((await handleHealthApi(make(prefix+'/documents','POST',{targetId:'rec_doc'}),env,f)).status).toBe(403)
+    const res=await handleHealthApi(make(prefix+'/documents'),env,f)
+    expect((await res.json()).data.items).toEqual([])
+    expect(calls.some(c=>c.method==='POST'&&c.path.endsWith('/semantic-relations'))).toBe(false)
+  })
+})
+
+
+describe('Health Content BFF / fixed parent-owned routes',()=>{
+  const parent='/api/v1/spaces/spc_test/models/health_event/records/rec_synthetic'
+  const prefix='https://health.example.com/health'+parent+'/content'
+  const entry='cnt_'+'a'.repeat(32)
+  function mock(options:{own?:boolean;enabled?:boolean;deny?:boolean}={}){
+    const calls:{path:string;method:string;body?:unknown}[]=[]
+    const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+      const path=new URL(String(input)).pathname,method=init?.method??'GET'
+      calls.push({path,method,body:init?.body&&typeof init.body==='string'?JSON.parse(init.body):undefined})
+      if(path==='/internal/v1/access/tokens')return success({accessToken:'synthetic'})
+      if(path==='/api/v1/me')return success({principal:{id:'usr_self',type:'user'}})
+      if(path==='/api/v1/spaces/spc_test/members')return success([{userId:'usr_self',personId:'per_self'}])
+      if(path===parent)return success({id:'rec_synthetic',subjectPersonId:options.own===false?'per_other':'per_self'})
+      if(path.endsWith('/_discovery/models/health_event'))return success({key:'health_event',capabilityBindings:options.enabled===false?{}:{content:{enabled:true}}})
+      if(path.startsWith(parent+'/content')){
+        if(options.deny)return Response.json({error:'FORBIDDEN'},{status:403})
+        if(method==='GET')return success({items:[],nextCursor:null})
+        if(method==='DELETE')return new Response(null,{status:204})
+        return success({id:entry,type:'text',value:'Synthetic',version:2,sortOrder:0,title:null})
+      }
+      throw Error('Unexpected route '+path)
+    })
+    return {f,calls}
+  }
+  it('gates the list on the real published capability',async()=>{
+    const a=mock({enabled:false})
+    const r=await handleHealthApi(make(prefix),env,a.f)
+    expect(r.status).toBe(200)
+    expect((await r.json()).data).toEqual({enabled:false,items:[],nextCursor:null})
+    expect(a.calls.some(c=>c.path===parent+'/content')).toBe(false)
+    const b=mock()
+    const s=await handleHealthApi(make(prefix),env,b.f)
+    expect((await s.json()).data.enabled).toBe(true)
+  })
+  it('fails closed for a different Person and never calls the child mutation',async()=>{
+    const {f,calls}=mock({own:false})
+    expect((await handleHealthApi(make(prefix,'POST',{type:'text',value:'Synthetic'}),env,f)).status).toBe(403)
+    expect(calls.some(c=>c.path.startsWith(parent+'/content'))).toBe(false)
+  })
+  it('passes only allowlisted Content operations and independent child versions to Core',async()=>{
+    const {f,calls}=mock()
+    expect((await handleHealthApi(make(prefix+'/'+entry,'PATCH',{version:1,value:'Synthetic'}),env,f)).status).toBe(200)
+    expect(calls.find(c=>c.path===parent+'/content/'+entry)?.body).toEqual({version:1,value:'Synthetic'})
+    expect((await handleHealthApi(make(prefix+'/'+entry,'PATCH',{value:'Synthetic'}),env,f)).status).toBe(400)
+    expect((await handleHealthApi(make(prefix.replace('health_event','health_metric')),env,f)).status).toBe(404)
+    expect((await handleHealthApi(make(prefix+'/anything','POST',{}),env,f)).status).toBe(404)
+  })
+  it('validates attachment MIME before creating a parent-bound upload session',async()=>{
+    for(const [mime,valid] of [['image/png',true],['application/vnd.example+json',true],['application/x-invalid; charset=utf-8',false],['image/a\\b',false]] as const){
+      const {f,calls}=mock()
+      const form=new FormData()
+      form.set('file',new File(['synthetic'], 'sample.bin',{type:mime}))
+      const req=new Request(prefix+'/upload',{method:'POST',headers:{'Cf-Access-Jwt-Assertion':jwt,'Origin':'https://health.example.com'},body:form})
+      const response=await handleHealthApi(req,env,f)
+      // The synthetic Core mock does not issue a real signed upload session.
+      expect(response.status).toBe(valid?502:415)
+      expect(calls.some(c=>c.path===parent+'/content/file-uploads')).toBe(valid)
+    }
+  })
+  it('does not turn Core denial into an empty list',async()=>{
+    const {f}=mock({deny:true})
+    expect((await handleHealthApi(make(prefix),env,f)).status).toBe(403)
+  })
+})
