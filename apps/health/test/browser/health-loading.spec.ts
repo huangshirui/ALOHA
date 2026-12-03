@@ -8,6 +8,9 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false,withRegimen
   const workPlans:Record<string,any>[]=[]
   const workTasks:Record<string,any>[]=[]
   const workDocs:Record<string,any>[]=[]
+  const contentRows=[{id:'cnt_fake_a',type:'text',title:null,value:'合成补充 A',version:1,sortOrder:0},{id:'cnt_fake_b',type:'text',title:null,value:'合成补充 B',version:1,sortOrder:1024}]
+  let contentWrites=0
+  let contentGate:Promise<void>|null=null
   const doc={id:'document_fake',spaceId:space.id,modelKey:'health_document',version:1,title:'合成参考资料',issuedDate:'2026-01-01'}
   let metrics=Array.from({length:22},(_,i)=>({
     id:'metric_fake_'+i,spaceId:space.id,modelKey:'health_metric',version:1,
@@ -60,6 +63,17 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false,withRegimen
       if(path.endsWith('/health_regimen/page'))return reply({personId,items:[regimen],nextCursor:null})
       if(path.endsWith('/health_regimen/selected-records'))return reply({personId,items:[regimen]})
       if(path.endsWith('/health_document/page'))return reply({personId,items:[doc],nextCursor:null})
+      const contentRoot='/health_regimen/records/'+regimen.id+'/content'
+      if(path.endsWith(contentRoot)&&method==='GET')return reply({enabled:true,items:[...contentRows].sort((a,b)=>a.sortOrder-b.sortOrder),nextCursor:null})
+      if(path.includes(contentRoot+'/')&&method==='PATCH'){
+        contentWrites++
+        if(contentGate)await contentGate
+        const row=contentRows.find(r=>path.endsWith('/'+r.id))
+        const fields=route.request().postDataJSON()
+        if(!row||fields.version!==row.version)return route.fulfill({status:409,json:{error:'fixture'}})
+        Object.assign(row,fields,{version:row.version+1})
+        return reply(row)
+      }
       const prefix='/regimens/'+regimen.id
       if(path.endsWith(prefix+'/plans')){
         if(method==='GET')return reply({personId,items:workPlans,nextCursor:null})
@@ -137,6 +151,9 @@ async function fixture(page:Page,withTrend=false,holdWorkspace=false,withRegimen
     metricReads:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).length,
     metricCursors:()=>requests.filter(r=>r.path.endsWith('/health_metric/page')).map(r=>r.cursor),
     metricSummaryReads:()=>requests.filter(r=>r.path.endsWith('/metric-summaries')).length,
+    contentReads:()=>requests.filter(r=>r.path.endsWith('/content')).length,
+    contentWrites:()=>contentWrites,
+    holdContent:()=>{let release=()=>{};contentGate=new Promise<void>(resolve=>{release=resolve});return ()=>{contentGate=null;release()}},
     failMetric:(status:number)=>{metricFailure=status},
     failAssessment:(status:number)=>{assessmentFailure=status},
     failDelete:(status:number)=>{deleteFailure=status},
@@ -272,7 +289,13 @@ test('concern groups never claim empty before completion and keep last success o
   await expect(metric).toBeVisible()
   await expect(page.getByText('尚无关联测量记录。')).toHaveCount(0)
   await expect(metric).toContainText('合成指标 01')
-  await expect(page.getByRole('button',{name:'添加测量：合成指标 01'})).toBeVisible()
+  const addMeasurement=page.getByRole('button',{name:'添加测量：合成指标 01'})
+  await expect(addMeasurement).toBeVisible()
+  await addMeasurement.click()
+  await expect(page.locator('.metric-selector-field .metric-picker-toggle')).toHaveText('合成指标 01')
+  await expect(page.locator('button.metric-picker-toggle')).toHaveCount(0)
+  await expect(page.getByLabel('单位',{exact:true})).toHaveValue('unit')
+  await page.getByRole('button',{name:'取消',exact:true}).click()
   const refresh=page.getByRole('button',{name:'刷新当前页面',exact:true})
   await expect(refresh).toBeEnabled()
   const before=fake.relationReads()
@@ -719,4 +742,31 @@ test('regimen detail creates a repeating reminder, operates the generated task a
   await picker.getByRole('button',{name:'关联所选资料（1）'}).click()
   await expect(picker).toHaveCount(0)
   await expect(page.getByRole('button').filter({hasText:'合成参考资料'})).toBeVisible()
+})
+
+test('shared Content is lazy and applies order before background writes return',async({page})=>{
+  const fake=await fixture(page,false,false,true)
+  fake.releaseFocus()
+  await page.goto('/health/')
+  await page.getByText('合成关注',{exact:true}).first().waitFor()
+  await page.getByRole('navigation',{name:'身体页面导航'}).getByRole('button',{name:'干预',exact:true}).click()
+  await page.getByRole('button').filter({hasText:'合成健康方案'}).click()
+  const content=page.locator('.record-content')
+  await expect(content.getByRole('button',{name:'补充内容',exact:true})).toBeVisible()
+  expect(fake.contentReads()).toBe(0)
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await expect(content.getByText('合成补充 A',{exact:true})).toBeVisible()
+  await content.getByRole('button',{name:'编辑',exact:true}).click()
+  const release=fake.holdContent()
+  try{
+    await content.locator('.content-entry').last().getByRole('button',{name:'向上移动',exact:true}).click()
+    await expect(content.locator('.content-entry').first()).toContainText('合成补充 B')
+    await expect.poll(()=>fake.contentWrites()).toBeGreaterThan(0)
+    await expect(content.getByRole('button',{name:'完成编辑',exact:true})).toBeDisabled()
+  }finally{release()}
+  await expect(content.getByRole('button',{name:'完成编辑',exact:true})).toBeEnabled()
+  await content.getByRole('button',{name:'完成编辑',exact:true}).click()
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await content.getByRole('button',{name:'补充内容',exact:true}).click()
+  await expect(content.locator('.content-entry').first()).toContainText('合成补充 B')
 })
