@@ -648,7 +648,7 @@
 .concern-section-heading h3 {display:flex;align-items:center;gap:.45rem;font-size:.83rem;font-weight:720;margin:0}
 .concern-section-heading h3 span {font-size:.7rem;font-weight:550;color:var(--health-muted)}
 .concern-section-separated {border-top:1px solid var(--health-border-soft);padding-top:1rem}
-.concern-metric-list {display:flex;flex-wrap:wrap;gap:.45rem}
+.concern-metric-list {display:flex;flex-direction:column;gap:.45rem}
 .concern-record-row {display:flex;align-items:center;gap:.25rem;min-width:0;border-bottom:1px solid var(--health-border-soft)}
 .concern-record-row:last-of-type {border-bottom:0}
 .concern-record-row>.row-link {flex:1;min-width:0}
@@ -724,3 +724,6 @@
   .body-list-toolbar .health-filter-bar {margin-inline-start:0;gap:.2rem;}
   .health-filter-bar button {padding:.42rem .65rem;}
 }
+
+.metric-row-add {display:flex;align-items:center;justify-content:center;flex:none;width:2rem;height:2rem;background:none;border:1px solid var(--health-border-soft);border-radius:var(--health-radius-control);color:var(--health-brand-strong);cursor:pointer;padding:0;}
+.metric-row-add:focus-visible {outline:2px solid var(--health-brand);outline-offset:2px;}

@@ -36,6 +36,7 @@ import HealthTimelineFilters from './components/HealthTimelineFilters.vue'
 import HealthReadStatus from './components/HealthReadStatus.vue'
 import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
+import HealthMetricRow from './components/HealthMetricRow.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
@@ -139,6 +140,7 @@ const uploadFile=shallowRef<File|null>(null)
  * The Observation draft is kept intact while its Metric is created.
  */
 const metricPickerOpen=ref(false)
+const presetObservationMetric=ref('')
 const metricSearch=ref('')
 const quickMetricOpen=ref(false)
 const quickMetricSaving=ref(false)
@@ -375,7 +377,7 @@ type CardReadState='idle'|'loading'|'ready'|'error'
 const concernReads=reactive<Record<ConcernList,CardReadState>>({metrics:'idle',observations:'idle',regimens:'idle',events:'idle',evidence:'idle'})
 const concernRefreshing=reactive<Record<ConcernList,boolean>>({metrics:false,observations:false,regimens:false,events:false,evidence:false})
 const concernReadErrors=reactive<Record<ConcernList,string>>({metrics:'',observations:'',regimens:'',events:'',evidence:''})
-const concernMetricDates=reactive(new Map<string,string>())
+const concernMetricLatest=reactive(new Map<string,Observation>())
 let concernAbort:AbortController|null=null
 const concernGroupKinds:Record<ConcernList,ConcernTargetKind[]>={metrics:['metric'],observations:['observation'],regimens:['regimen'],events:['event'],evidence:['document','assessment']}
 function concernSectionState(key:ConcernList){
@@ -385,7 +387,7 @@ function concernSectionState(key:ConcernList){
 }
 function resetConcernReads(){
   concernAbort?.abort();concernAbort=null
-  concernMetricDates.clear()
+  concernMetricLatest.clear()
   for(const key of Object.keys(concernReads) as ConcernList[]){concernReads[key]='idle';concernReadErrors[key]='';concernRefreshing[key]=false}
 }
 onBeforeUnmount(resetConcernReads)
@@ -423,12 +425,12 @@ async function loadConcernGroup(key:ConcernList,spaceId:string,version:number,si
   const concernId=selected.value?.id??''
   const valid=()=>version===relationSequence&&spaceId===selectedSpaceId.value&&!signal.aborted&&selected.value?.kind==='concern'&&selected.value.id===concernId
   const idsFor=(kind:ConcernTargetKind)=>concernLinks.value.filter(edge=>edge.target.modelKey===concernTargetModels[kind]).map(edge=>edge.target.recordId)
-  const cacheKey=concernGroupKey(concernId,key),hit=queryState.get<[string,string][]>(cacheKey)
+  const cacheKey=concernGroupKey(concernId,key),hit=queryState.get<[string,Observation][]>(cacheKey)
   concernReads[key]=hit?'ready':'loading';concernReadErrors[key]=''
-  if(hit){if(key==='metrics'){concernMetricDates.clear();for(const [id,date] of hit.data)concernMetricDates.set(id,date)}if(hit.fresh&&!force)return}
+  if(hit){if(key==='metrics'){concernMetricLatest.clear();for(const [id,row] of hit.data)concernMetricLatest.set(id,row)}if(hit.fresh&&!force)return}
   concernRefreshing[key]=!!hit
   try{
-    const dates=new Map<string,string>()
+    const latest=new Map<string,Observation>()
     let weight=0
     for(const kind of concernGroupKinds[key]){
       const ids=idsFor(kind);weight+=ids.length
@@ -441,17 +443,18 @@ async function loadConcernGroup(key:ConcernList,spaceId:string,version:number,si
           const summary=await getMetricSummaries(spaceId,ids.slice(offset,offset+METRIC_PAGE_SIZE),signal)
           if(!valid())return
           assertOwnScope(summary.personId)
-          for(const row of summary.items)dates.set(String(row.metricId),String(row.observedDate))
+          if(!Array.isArray(summary.items))throw Error('健康指标摘要响应不完整')
+          for(const raw of summary.items){const row=decodeHealthRecord('observation',raw) as Observation;latest.set(row.metricId,row)}
         }
       }
     }
     if(valid()){
-      if(key==='metrics'){concernMetricDates.clear();for(const [id,date] of dates)concernMetricDates.set(id,date)}
+      if(key==='metrics'){concernMetricLatest.clear();for(const [id,row] of latest)concernMetricLatest.set(id,row)}
       concernReads[key]='ready'
       const tags:QueryTag[]=['relation',...concernGroupKinds[key]]
       if(key==='metrics')tags.push('observation')
       if(key==='observations')tags.push('metric')
-      queryState.set(cacheKey,[...dates],tags,weight)
+      queryState.set(cacheKey,[...latest],tags,weight+latest.size)
     }
   }catch(e){
     if(!valid()||optionDenied(e))return
@@ -478,6 +481,9 @@ function toggleRelationCard(card:ConcernCard){
   relationKind.value=relationKindForCard[card][0]!
   relationTargetId.value=''
   relationError.value=''
+  if(card==='status'&&liveMode&&relationReadState.value==='ready'&&concernReads.observations==='idle'&&concernAbort&&selectedSpaceId.value){
+    void loadConcernGroup('observations',selectedSpaceId.value,relationSequence,concernAbort.signal)
+  }
 }
 function resetConcernPages(){
   resetConcernReads();cancelRelationOptions()
@@ -993,7 +999,7 @@ const concernRelated = computed(() => {
   const matches=(kind:ConcernTargetKind,record:{id:string;concernIds?:string[]})=>
     liveMode ? concernTargetHasRelation(concernLinks.value,kind,record.id) : related(record as any,id)
   return {
-    metrics:demo.metrics.filter(m=>liveMode?matches('metric',m):false),
+    metrics:demo.metrics.filter(m=>liveMode?matches('metric',m):demo.observations.some(o=>o.metricId===m.id&&related(o,id))),
     observations:demo.observations.filter(o=>matches('observation',o)),
     events:demo.events.filter(e=>matches('event',e)),
     documents:demo.documents.filter(d=>matches('document',d)),
@@ -1007,7 +1013,7 @@ const evidenceEntries=computed(()=>newestFirst([
 ],r=>r.date))
 const concernLists=computed(()=>({
   metrics:newestFirst(concernRelated.value.metrics,m=>
-    liveMode?(concernMetricDates.get(m.id)??''):demo.observations.filter(o=>o.metricId===m.id).reduce((latest,o)=>o.observedDate>latest?o.observedDate:latest,'')),
+    liveMode?(concernMetricLatest.get(m.id)?.observedDate??''):demo.observations.filter(o=>o.metricId===m.id).reduce((latest,o)=>o.observedDate>latest?o.observedDate:latest,'')),
   observations:newestFirst(concernRelated.value.observations,r=>r.observedDate),
   regimens:newestFirst(concernRelated.value.regimens,r=>r.startDate),
   events:newestFirst(concernRelated.value.events,r=>r.date),
@@ -1123,8 +1129,9 @@ async function refreshConcernLinks(concernId:string,force=false){
   const key=scopeKey('concern-relations',concernId),hit=queryState.get<ConcernRelation[]>(key)
   concernLinks.value=hit?.data??[];relationLoading.value=true;relationReadState.value=hit?'ready':'loading';relationReadError.value='';relationError.value=''
   if(hit)for(const group of Object.keys(concernGroupKinds) as ConcernList[]){
-    const cached=queryState.get<[string,string][]>(concernGroupKey(concernId,group))
-    if(cached){concernReads[group]='ready';if(group==='metrics')for(const [id,date] of cached.data)concernMetricDates.set(id,date)}
+    if(group==='observations'&&activeRelationCard.value!=='status')continue
+    const cached=queryState.get<[string,Observation][]>(concernGroupKey(concernId,group))
+    if(cached){concernReads[group]='ready';if(group==='metrics')for(const [id,row] of cached.data)concernMetricLatest.set(id,row)}
   }
   try{
     if(!hit?.fresh||force){
@@ -1135,7 +1142,7 @@ async function refreshConcernLinks(concernId:string,force=false){
       queryState.set(key,response.items,['relation','concern'],response.items.length)
     }
     relationReadState.value='ready'
-    await Promise.all((Object.keys(concernGroupKinds) as ConcernList[]).map(group=>loadConcernGroup(group,spaceId,version,controller.signal,force)))
+    await Promise.all((Object.keys(concernGroupKinds) as ConcernList[]).filter(group=>group!=='observations'||activeRelationCard.value==='status').map(group=>loadConcernGroup(group,spaceId,version,controller.signal,force)))
   }catch(e){
     if(!valid()||optionDenied(e))return
     relationReadState.value=hit?'ready':'error';relationReadError.value=(hit?'关联更新失败，显示上次数据：':'')+(e instanceof Error?e.message:'关联读取失败')
@@ -1426,11 +1433,19 @@ async function metricNameExists(name:string,exceptId=''){
   }
   throw Error('同名指标查询未完成，请缩小名称范围后重试')
 }
-function openEditor(kind: HealthKind,id='',presetConcernId='') {
+function openEditor(kind: HealthKind,id='',presetConcernId='',presetMetricId='') {
   if(saving.value||deleting.value)return
   const record=id ? getList(kind).find(r=>r.id===id) : null
   if (id && !record) {notice.value='这条记录已不存在，请刷新后重试。';return}
   const d=record ? editableSnapshot(record) : makeEmpty(kind,today)
+  presetObservationMetric.value=''
+  if(kind==='observation'&&!record&&presetMetricId){
+    const metric=demo.metrics.find(m=>m.id===presetMetricId)
+    if(!metric){notice.value='指标已不可见，请刷新后重试。';return}
+    if(liveMode&&presetConcernId&&!concernTargetHasRelation(concernLinks.value,'metric',metric.id)){notice.value='指标已不再关联，请刷新后重试。';return}
+    d.metricId=metric.id;d.unit=metric.defaultUnit;d.observedDate=new Date().toISOString().slice(0,10)
+    presetObservationMetric.value=metric.id
+  }
   uploadFile.value=null
   uploadProgress.value=null
   if(kind==='concern') d.attention=attentionByConcern.value[id]??'unset'
@@ -1933,20 +1948,20 @@ function detailName(kind: HealthKind,record:any) {
                 <div v-else-if="concernSectionState('metrics')==='error'" role="alert" class="empty-inline">{{ concernReadErrors.metrics || relationReadError || '关联读取失败' }} <button class="inline-link" type="button" @click="retryConcernGroup('metrics')">重试</button></div>
                 <p v-if="concernSectionState('metrics')==='ready'&&(concernReadErrors.metrics||relationReadError)" class="empty-inline" role="alert">{{ concernReadErrors.metrics||relationReadError }} <button type="button" class="inline-link" @click="retryConcernGroup('metrics')">重试</button></p>
                 <div v-if="concernSectionState('metrics')==='ready'&&pagedConcern.metrics.length" class="concern-metric-list">
-                  <div v-for="m in pagedConcern.metrics" :key="m.id" class="concern-record-row">
-                    <button type="button" class="concern-metric-link" @click="show('metric',m.id)">
-                      <Activity :size="17"/><span>{{ m.name }}</span><ChevronRight :size="15"/>
-                    </button>
+                  <HealthMetricRow v-for="m in pagedConcern.metrics" :key="m.id" :metric="m"
+                    :latest="liveMode?concernMetricLatest.get(m.id):latestFor(m.id)" :ready="true" concern
+                    @open="show('metric',m.id)" @measure="openEditor('observation','',current.id,m.id)">
                     <button v-if="activeRelationCard==='status'&&concernEdge('metric',m.id)" type="button"
                       class="concern-unlink" :disabled="relationBusy" :aria-label="'解除指标关联：'+m.name"
                       title="解除指标关联" @click="removeConcernLink(concernEdge('metric',m.id)!)"><Link2 :size="15"/></button>
-                  </div>
+                  </HealthMetricRow>
                 </div>
                 <p v-if="concernSectionState('metrics')==='ready'&&!concernRelated.metrics.length" class="empty-inline">尚未追踪指标，可从下方关联。</p>
                 <ConcernPager v-if="concernSectionState('metrics')==='ready'" :page="concernPage.metrics" :total="concernLists.metrics.length" @change="concernPage.metrics=$event"/>
 
+                <template v-if="activeRelationCard==='status'">
                 <div class="concern-section-heading concern-section-separated">
-                  <h3>近期测量 <span v-if="concernSectionState('observations')==='ready'">{{ concernRelated.observations.length }}</span></h3>
+                  <h3>关联测量 <span v-if="concernSectionState('observations')==='ready'">{{ concernRelated.observations.length }}</span></h3>
                   <span class="quiet-caption">最新在前</span>
                 </div>
                 <HealthSkeleton v-if="concernSectionState('observations')==='loading'" label="正在加载近期测量" :rows="2"/>
@@ -1972,8 +1987,8 @@ function detailName(kind: HealthKind,record:any) {
                 </div>
                 <p v-if="!concernRelated.observations.length&&concernSectionState('observations')==='ready'" class="empty-inline">尚无关联测量记录。</p>
                 <ConcernPager v-if="concernSectionState('observations')==='ready'" :page="concernPage.observations" :total="concernLists.observations.length" @change="concernPage.observations=$event"/>
+                </template>
                 <div class="concern-card-actions">
-                  <button class="soft-button" type="button" @click="openEditor('observation','',current.id)"><Plus :size="16"/> 添加测量</button>
                   <button v-if="liveMode" class="concern-manage-toggle" type="button" :disabled="concernContent!=='ready'" :aria-expanded="activeRelationCard==='status'"
                     @click="toggleRelationCard('status')"><Link2 :size="15"/>{{ activeRelationCard==='status'?'完成管理':'管理关联' }}</button>
                 </div>
@@ -2095,7 +2110,7 @@ function detailName(kind: HealthKind,record:any) {
                       <span v-else-if="current.valueType==='number'">{{ referenceFor(metricDetailLatest,current)?.reason==='unit_mismatch'?'单位不同，暂不比较':'无可用参考范围，未判定' }}</span>
                     </template>
                   </div>
-                  <button class="primary-button metric-add-button" type="button" @click="openEditor('observation');draft.metricId=current.id;draft.unit=current.defaultUnit"><Plus :size="17"/> 记录一次</button>
+                  <button class="primary-button metric-add-button" type="button" @click="openEditor('observation','','',current.id)"><Plus :size="17"/> 记录一次</button>
                 </div>
                 <div class="card-heading metric-chart-heading"><h2>变化趋势</h2>
                    <label v-if="liveMode&&current.valueType==='number'" class="metric-trend-field metric-trend-range"><span>时间范围</span>
@@ -2230,15 +2245,9 @@ function detailName(kind: HealthKind,record:any) {
               <div class="list-panel">
                 <template v-if="bodyTab==='metrics'">
                   <HealthSkeleton v-if="liveMode&&liveStatus==='loading'" variant="metric" label="正在加载指标" :rows="5"/>
-                  <div v-for="m in displayedMetrics" :key="m.id" class="list-row metric-list-row">
-                    <button class="metric-row-open" type="button" @click="show('metric',m.id)">
-                      <span class="list-icon"><Activity :size="19"/></span>
-                      <span class="row-main"><b>{{ m.name }}</b><small v-if="metricRowReady(m.id)&&metricRowLatest(m.id)&&referenceFor(metricRowLatest(m.id)!,m)?.comparison">{{ referenceBasisLabel(referenceFor(metricRowLatest(m.id)!,m)!.comparison!) }}</small><small v-else>{{ labelFrom(valueTypes,m.valueType) }}{{ m.valueType==='number'&&metricRowReady(m.id)&&metricRowLatest(m.id)?' · 未判定':'' }}</small></span>
-                      <span class="metric-row-reading"><strong class="list-value">{{ !metricRowReady(m.id)?(metricSummaryError?'读取失败':'加载中…'):metricRowLatest(m.id)?observationValue(metricRowLatest(m.id)!,m):'—' }}</strong><small v-if="metricRowReady(m.id)">{{ metricRowLatest(m.id)?displayDate(metricRowLatest(m.id)!.observedDate):'暂无测量' }}</small></span>
-                    </button>
-                    <ReferenceIndicator v-if="metricRowReady(m.id)&&metricRowLatest(m.id)" :comparison="referenceFor(metricRowLatest(m.id)!,m)?.comparison" interactive/>
-                    <button type="button" class="metric-row-chevron" :aria-label="'查看 '+m.name" @click="show('metric',m.id)"><ChevronRight :size="18"/></button>
-                  </div>
+                  <HealthMetricRow v-for="m in displayedMetrics" :key="m.id" :metric="m"
+                    :latest="metricRowLatest(m.id)" :ready="metricRowReady(m.id)" :failed="!!metricSummaryError"
+                    @open="show('metric',m.id)" @measure="openEditor('observation','','',m.id)"/>
                   <div v-if="!liveMode&&metricVisibleLimit<filteredMetrics.length" class="list-toolbar"><button class="quiet-button" type="button" @click="metricVisibleLimit+=40">显示更多指标（{{ Math.min(metricVisibleLimit,filteredMetrics.length) }} / {{ filteredMetrics.length }}）</button></div>
                   <p v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!pagedCursor&&!filteredMetrics.length" class="empty-inline metric-reference-empty">
                     {{ search.trim()?'没有找到符合条件的指标。':'还没有指标，添加后可以查看测量变化。' }}
@@ -2352,7 +2361,8 @@ function detailName(kind: HealthKind,record:any) {
           <template v-else-if="editKind==='observation'">
             <div class="metric-selector-field">
               <span class="field-label">记录哪一项 <span class="required-mark" aria-hidden="true">*</span></span>
-              <button type="button" class="metric-picker-toggle" :aria-expanded="metricPickerOpen" aria-controls="health-metric-options"
+              <span v-if="presetObservationMetric" class="metric-picker-toggle">{{ demo.metrics.find(m=>m.id===draft.metricId)?.name }}</span>
+              <button v-else type="button" class="metric-picker-toggle" :aria-expanded="metricPickerOpen" aria-controls="health-metric-options"
                 :disabled="quickMetricSaving||formOptionsLoading||!!formOptionsError" @click="toggleMetricPicker">
                 <span>{{ demo.metrics.find(m=>m.id===draft.metricId)?.name||'选择健康指标' }}</span><ChevronDown :size="17"/>
               </button>
