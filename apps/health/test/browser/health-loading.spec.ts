@@ -293,7 +293,7 @@ test('concern groups never claim empty before completion and keep last success o
   await expect(addMeasurement).toBeVisible()
   await addMeasurement.click()
   await expect(page.locator('.metric-selector-field > span.metric-picker-toggle')).toHaveText('合成指标 01')
-  await expect(page.locator('.metric-selector-field > button.metric-picker-toggle')).toHaveCount(0)
+  await expect(page.locator('button[aria-controls="health-metric-options"]')).toHaveCount(0)
   await expect(page.getByLabel('单位',{exact:true})).toHaveValue('unit')
   await page.getByRole('button',{name:'取消',exact:true}).click()
   const refresh=page.getByRole('button',{name:'刷新当前页面',exact:true})
