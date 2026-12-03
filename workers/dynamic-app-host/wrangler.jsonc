@@ -5,16 +5,15 @@
   "workers_dev": false,
   "preview_urls": false,
   "keep_vars": true,
-  "worker_loaders": [
-    {
-      "binding": "LOADER"
-    }
-  ],
   "durable_objects": {
     "bindings": [
       {
         "name": "RUNNERS",
         "class_name": "AppRunner"
+      },
+      {
+        "name": "INSTANCES",
+        "class_name": "AppInstance"
       }
     ]
   },
@@ -22,7 +21,8 @@
     {
       "tag": "v1",
       "new_sqlite_classes": [
-        "AppRunner"
+        "AppRunner",
+        "AppInstance"
       ]
     }
   ],

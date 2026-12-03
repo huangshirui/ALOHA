@@ -19,8 +19,8 @@ if(run('git',['branch','--show-current'],root,true)!=='experiment/assistant-lite
 if(run('git',['status','--porcelain','--untracked-files=normal'],root,true))throw Error('Clean worktree required');
 const config=JSON.parse(readFileSync(new URL('./wrangler.jsonc',import.meta.url),'utf8'));assertConfig(config);
 run(npm,['run','check']);
-run(process.execPath,['--experimental-strip-types','--test','apps/assistant-lite/query.test.mjs','apps/assistant-lite/handler.test.mjs','apps/assistant-lite/relations.test.mjs','workers/dynamic-app-host/contract.test.mjs','workers/dynamic-app-host/release-contract.test.mjs']);
-run(process.execPath,['workers/dynamic-app-host/runtime-smoke.mjs']);
+run(process.execPath,['--experimental-strip-types','--test','apps/assistant-lite/query.test.mjs','apps/assistant-lite/handler.test.mjs','apps/assistant-lite/relations.test.mjs','workers/dynamic-app-host/contract.test.mjs','workers/dynamic-app-host/release-contract.test.mjs','workers/dynamic-app-host/backend.test.mjs']);
+run(process.execPath,['workers/dynamic-app-host/runtime-smoke.mjs','ordinary']);
 wr(['deploy','--dry-run']);
 if(mode==='--check'){console.log('All local checks passed; no deployment');process.exit(0)}
 if(!process.stdin.isTTY)throw Error('Interactive confirmation required');

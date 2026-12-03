@@ -4,10 +4,12 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-const temp=mkdtempSync(join(tmpdir(),'aloha-facet-smoke-'));
+const mode=process.argv[2]??'ordinary';
+if(!['ordinary','facet'].includes(mode))throw Error('Unknown runtime');
+const temp=mkdtempSync(join(tmpdir(),'aloha-'+mode+'-smoke-'));
 const port=18765;
 const isWindows=process.platform==='win32';
-const child=spawn(isWindows?'npx.cmd':'npx',['--no-install','wrangler','dev','--local','--config','runtime-smoke.wrangler.jsonc','--port',String(port),'--persist-to',temp],{cwd:new URL('./',import.meta.url),detached:!isWindows,shell:isWindows,stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,CI:'true',WRANGLER_SEND_METRICS:'false'}});
+const child=spawn(isWindows?'npx.cmd':'npx',['--no-install','wrangler','dev','--local','--config',mode==='facet'?'runtime-smoke.wrangler.jsonc':'ordinary-smoke.wrangler.jsonc','--port',String(port),'--persist-to',temp],{cwd:new URL('./',import.meta.url),detached:!isWindows,shell:isWindows,stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,CI:'true',WRANGLER_SEND_METRICS:'false'}});
 let output='';for(const s of [child.stdout,child.stderr])s.on('data',b=>{output=(output+b.toString()).slice(-8000)});
 let exit=false;child.on('exit',()=>{exit=true});child.on('error',()=>{exit=true});
 try{
@@ -16,7 +18,7 @@ try{
  if(!ready)throw Error('Local runtime unavailable');
  const response=await fetch(url+'/run',{method:'POST',signal:AbortSignal.timeout(45000)});
  const result=await response.json();if(!response.ok||result.ok!==true)throw Error('Facet smoke failed: '+JSON.stringify(result));
- console.log('Facet load, RPC, blocked egress, version switch, preserved SQLite, scope isolation and disable passed in local workerd');
+ console.log(mode==='facet'?'Facet load, RPC, blocked egress, version switch, preserved SQLite, scope isolation and disable passed in local workerd':'Ordinary DO: code rejection, RPC, dynamic asset publish, rollback, preserved SQLite, scope isolation and disable passed in local workerd');
 } catch(e){console.error(output);throw e}
 finally{
  if(child.pid){

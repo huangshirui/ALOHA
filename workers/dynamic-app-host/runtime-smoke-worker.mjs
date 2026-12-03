@@ -1,6 +1,6 @@
 // Synthetic local workerd integration only. Not a deployment entry point.
 import {RpcTarget} from 'cloudflare:workers';
-import {AppRunner} from './worker.mjs';
+import {AppRunner} from './facet-worker.mjs';
 import {oneShot,versionOf} from './contract.mjs';
 export {AppRunner};
 class FakeCapability extends RpcTarget {

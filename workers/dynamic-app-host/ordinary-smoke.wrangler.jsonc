@@ -1,0 +1,28 @@
+{
+  "name": "aloha-dynamic-app-host-ordinary-local-smoke",
+  "main": "ordinary-smoke-worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RUNNERS",
+        "class_name": "AppRunner"
+      },
+      {
+        "name": "INSTANCES",
+        "class_name": "AppInstance"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "AppRunner",
+        "AppInstance"
+      ]
+    }
+  ]
+}

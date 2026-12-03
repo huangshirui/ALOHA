@@ -266,3 +266,7 @@ ALOHA-managed capability registry/adapters. Do not use this package as a generic
 ## Disposable Assistant Lite experiment (branch only)
 
 Owner-requested temporary independent Worker for personal Event and Task usage before the formal Assistant is ready. This is not a target production surface, Agent Control extension or Named Preview. The formal Assistant, existing routes and main branch remain unchanged. A separately protected origin and explicit release are required; the experiment reads the existing Settings workspace pointer and uses verified Identity plus Core authorization. LifeSpace owns all records; there is no new business storage. On retirement remove only the temporary deployment/configuration and preserve shared facts. See `apps/assistant-lite/README.md` for implementation scope and release gates. Implementation is not deployment or acceptance.
+
+## Dynamic application experiment: ordinary DO first (branch only)
+
+Code First: one application package and trusted business interface, two runtime adapters. Default Host deploys only ordinary SQLite AppRunner and AppInstance classes. Dynamic frontend assets can change without deploying Host; new server logic is compiled/reviewed/deployed, never evaluated from an uploaded package. The Facet adapter remains a paid-only comparison with local tests. Private storage is separate by runtime; LifeSpace shared facts are unchanged. No second operational environment or new formal Assistant release. See workers/dynamic-app-host/README.md.

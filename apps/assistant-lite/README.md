@@ -28,3 +28,6 @@ For repeat releases use the same `--deploy` path. Do not create a second environ
 - Smoke test missing/expired assertion, cross-origin write, missing binding, revoked membership, another Person's record, stale version, no-store, page bounds, mobile and desktop. Never write real user records merely for tests.
 
 Retirement: remove temporary route and Access audience, revoke/remove the Worker-scoped credential/configuration as appropriate, delete only the temporary Worker; keep all LifeSpace Event/Task/Activity facts, existing application and Settings binding. Do not merge this code as the formal implementation.
+## Current experiment order
+
+Ordinary DO Dynamic Application Host first; independent Worker remains comparison only and is not released. Shared generated app-logic.mjs and facet wrapper support both adapters. See ../../workers/dynamic-app-host/README.md for package compatibility and release gates.
