@@ -1,0 +1,11 @@
+{
+  "name": "aloha-assistant-lite",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "keep_vars": true,
+  "assets": {"directory":"./public","binding":"ASSETS","run_worker_first":true},
+  "services":[{"binding":"ALOHA_WORKSPACE","service":"aloha-app-settings","entrypoint":"WorkspaceReader"}],
+  "rules":[{"type":"Text","globs":["**/*.css"],"fallthrough":true}]
+}

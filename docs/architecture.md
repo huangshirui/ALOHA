@@ -262,3 +262,7 @@ ALOHA-managed capability registry/adapters. Do not use this package as a generic
 3. When LifeSpace-dependent Assistant work is ready, finish Assistant integration and separately cut Assistant production from root/Gateway static hosting to its independent `/assistant/` PWA Worker.
 4. Activate Health production routing only when Health has a release-ready UI, final icon assets and an explicitly designed trusted data/API boundary.
 5. Add Finance or other surfaces only when their product scope is concrete; reuse the same independent-PWA pattern rather than copying Assistant internals.
+
+## Disposable Assistant Lite experiment (branch only)
+
+Owner-requested temporary independent Worker for personal Event and Task usage before the formal Assistant is ready. This is not a target production surface, Agent Control extension or Named Preview. The formal Assistant, existing routes and main branch remain unchanged. A separately protected origin and explicit release are required; the experiment reads the existing Settings workspace pointer and uses verified Identity plus Core authorization. LifeSpace owns all records; there is no new business storage. On retirement remove only the temporary deployment/configuration and preserve shared facts. See `apps/assistant-lite/README.md` for implementation scope and release gates. Implementation is not deployment or acceptance.

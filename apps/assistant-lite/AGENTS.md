@@ -1,0 +1,2 @@
+# Assistant Lite (disposable experiment)
+This is a branch-only temporary structured personal workspace, not the formal Assistant Agent or a new permanent ALOHA surface. Keep this Worker isolated; never merge the experiment into main or attach the formal Assistant route. Use verified Identity, the existing Settings workspace reader and Core authorization. No private data, credentials, local business persistence or automatic production deployment. Retire only the Worker, route and its scoped configuration after the formal Assistant is ready. Do not delete LifeSpace records.

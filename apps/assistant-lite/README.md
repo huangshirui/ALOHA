@@ -1,0 +1,12 @@
+# Assistant Lite / 临时实验版
+
+Disposable branch-only structured personal workspace. Not the formal Agent Assistant, not a Named Preview and not a new LifeSpace application. First version: today (today's events and due/overdue tasks), seven-day agenda, pending/completed tasks, create/edit and Task complete/reopen Actions. Only records involving the verified current Person in the existing bound Space. No cross-space aggregation, private persistence, Agent runtime, new models, offline data, or installable PWA scope. Dedicated origin prevents collision with the transitional root service worker.
+
+## Release gates (not deployed)
+- Use only the experiment branch. Run root npm ci and npm run check, plus node --test apps/assistant-lite/query.test.mjs.
+- Verify Event temporal-range overlap (including timed and all-day records), Task predicates, response shape, current membership and action permissions against isolated synthetic data. Add Worker-level deny-path and browser checks before activating a live route.
+- Configure a separate protected Worker origin with Cloudflare Access, register its audience under the existing ALOHA application, and inject environment-specific Identity/Core URL and application credential as runtime configuration (never commit values). No public workers.dev or preview URLs. Verify the Settings WorkspaceReader binding and actual Event/Task read/write authorization. Do not use production for preview experiments. This branch is for a separately reviewed operational temporary release, not a staging preview.
+- From apps/assistant-lite run the installed wrangler deploy --dry-run, then explicitly deploy this Worker only after configuration and tests pass. No auto deployment, no main merge, no change to existing routes.
+- Smoke test missing/expired assertion, cross-origin write, missing binding, revoked membership, another Person's record, stale version, no-store, page bounds, mobile and desktop. Never write real user records merely for tests.
+
+Retirement: remove temporary route and Access audience, revoke/remove the Worker-scoped credential/configuration as appropriate, delete only the temporary Worker; keep all LifeSpace Event/Task facts, existing application and Settings binding. Do not merge this code as the formal implementation.
