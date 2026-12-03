@@ -32,11 +32,12 @@ import ConcernLinkEditor from './components/ConcernLinkEditor.vue'
 import HealthReferenceSelect from './components/HealthReferenceSelect.vue'
 import BodyOverview from './components/BodyOverview.vue'
 import HealthTimeline from './components/HealthTimeline.vue'
+import HealthTimelineFilters from './components/HealthTimelineFilters.vue'
+import HealthReadStatus from './components/HealthReadStatus.vue'
 import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
-import {matchMetricReferenceFilter, metricReferenceState, sortMetricsByReading, type MetricReferenceFilter, type MetricSort} from './metric-reference-filter'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
 import {mergeTimelinePage,newTimelineStreams,type TimelineStream} from './health-timeline-page'
 import { compareReference,formatReferenceRange,referenceBasisLabel,parseReferenceDraft,validateReferenceDraft } from './health-reference'
@@ -193,14 +194,6 @@ async function saveQuickMetric(){
 }
 const search = ref('')
 const timelineKind = ref<TimelineFilter>('all')
-const metricReferenceFilter=ref<MetricReferenceFilter>('all')
-const metricSort=ref<MetricSort>('recent')
-const metricReferenceChoices=[
- {value:'all' as const,label:'全部'},
- {value:'within' as const,label:'范围内'},
- {value:'outside' as const,label:'超出范围'},
- {value:'unknown' as const,label:'未判定'},
-]
 const notice = ref('')
 const noticeIsError=computed(()=>/失败|出错|错误|请先|无法|超时|未同步|未连接|拒绝|没有.*权限|不完整/.test(notice.value))
 let noticeTimeout:ReturnType<typeof setTimeout>|undefined
@@ -267,7 +260,7 @@ const viewRefreshing=ref(false)
 const viewError=ref('')
 const viewUpdatedAt=ref<number|null>(null)
 const rebuildRequired=ref(false)
-const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;metricFilter:MetricReferenceFilter;metricSort:MetricSort;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
+const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
 let restoringView=false
 function invalidateHealth(...tags:QueryTag[]){
   queryState.invalidate(...tags)
@@ -290,12 +283,6 @@ function failView(e:unknown,hasData:boolean){
 let snapshotController:AbortController|null=null
 function cancelSnapshot(){snapshotController?.abort();snapshotController=null}
 
-const referenceMetrics=ref<Metric[]>([])
-const referenceLatest=reactive(new Map<string,Observation>())
-const referenceTerm=ref<string|null>(null)
-const referenceError=ref('')
-const metricSummariesReady=computed(()=>!liveMode||referenceTerm.value===search.value.trim())
-function invalidateReferenceIndex(){referenceTerm.value=null;referenceMetrics.value=[];referenceLatest.clear();referenceError.value=''}
 let metricHistoryController:AbortController|null=null
 let metricTrendController:AbortController|null=null
 const metricHistoryRows=ref<Observation[]>([])
@@ -354,19 +341,7 @@ let timelineRounds=0
 let pageController:AbortController|null=null
 let pageSearchTimer:ReturnType<typeof setTimeout>|undefined
 const isPagedSection=(section:string):section is PagedSection=>section==='metrics'||section==='documents'||section==='regimens'
-const usesPagedSection=(section:string):section is PagedSection=>isPagedSection(section)&&(section!=='metrics'||metricReferenceFilter.value==='all'&&metricSort.value==='name')
-function selectMetricReferenceFilter(filter:MetricReferenceFilter){
-  if(metricReferenceFilter.value===filter)return
-  metricReferenceFilter.value=filter
-  if(liveMode)void loadLiveRecords('metrics')
-}
-function changeMetricSort(event:Event){
-  const next=(event.target as HTMLSelectElement).value as MetricSort
-  if(next===metricSort.value)return
-  const wasPaged=usesPagedSection('metrics')
-  metricSort.value=next
-  if(liveMode&&wasPaged!==usesPagedSection('metrics'))void loadLiveRecords('metrics')
-}
+const usesPagedSection=isPagedSection
 function cancelPage(){
   pageController?.abort();pageController=null
   if(pageSearchTimer!==undefined){clearTimeout(pageSearchTimer);pageSearchTimer=undefined}
@@ -378,9 +353,9 @@ watch(search,()=>{
   cancelPage()
   ++liveLoadSequence
   pagedIds.value=[];pagedCursor.value=null;pagedError.value='';metricPageLatest.clear();metricPageReady.clear();metricSummaryError.value=''
-  viewHasData.value=false;viewError.value='';viewUpdatedAt.value=null;timelineEntries.value=[];timelineMore.value=false;timelineError.value='';timelineLoading.value=bodyTab.value==='timeline';invalidateReferenceIndex()
+  viewHasData.value=false;viewError.value='';viewUpdatedAt.value=null;timelineEntries.value=[];timelineMore.value=false;timelineError.value='';timelineLoading.value=bodyTab.value==='timeline'
   liveStatus.value='loading'
-  pageSearchTimer=setTimeout(()=>{pageSearchTimer=undefined;if(bodyTab.value==='timeline')void loadTimeline();else if(bodyTab.value==='metrics'&&!usesPagedSection('metrics'))void loadReferenceIndex();else void loadPagedSection(bodyTab.value as PagedSection)},250)
+  pageSearchTimer=setTimeout(()=>{pageSearchTimer=undefined;if(bodyTab.value==='timeline')void loadTimeline();else void loadPagedSection(bodyTab.value as PagedSection)},250)
 },{flush:'sync'})
 const concernLinks=ref<ConcernRelation[]>([])
 const relationLoading=ref(false)
@@ -388,7 +363,7 @@ const relationReadState=ref<'idle'|'loading'|'ready'|'error'>('idle')
 const relationReadError=ref('')
 const concernContent=computed(()=>concernContentState(liveMode,liveStatus.value,relationReadState.value))
 const metricVisibleLimit=ref(40)
-watch([search,metricReferenceFilter,metricSort],()=>{if(!restoringView)metricVisibleLimit.value=40},{flush:'sync'})
+watch(search,()=>{if(!restoringView)metricVisibleLimit.value=40},{flush:'sync'})
 const relationBusy=ref(false)
 const relationError=ref('')
 const relationKind=ref<ConcernTargetKind>('metric')
@@ -527,7 +502,7 @@ function clearLiveRecords() {
   relationError.value=''
   relationTargetId.value=''
   ++scopeGeneration;queryState.clear();viewStates.clear();readCoordinator.clear();cancelSnapshot();cancelFormChoices();cancelFormOptions();viewError.value='';viewUpdatedAt.value=null;viewRefreshing.value=false;viewHasData.value=false;focusIds.value=[];rebuildRequired.value=false;lastBodyLocation=null;lastBodyStack=[]
-  timelineEntries.value=[];timelineStreams=[];timelineMore.value=false;timelineError.value='';invalidateReferenceIndex()
+  timelineEntries.value=[];timelineStreams=[];timelineMore.value=false;timelineError.value=''
   for(const kind of healthKinds) getList(kind).splice(0)
   // Never retain another Space/Person's coordinates or attention when switching.
   bodyBindings.value=[]
@@ -537,7 +512,7 @@ function clearLiveRecords() {
   quickMetricOpen.value=false;quickMetric.name='';metricSearch.value='';formReferenceOpen.value=false
   activeRelationCard.value=null;relationOptionIds.value=[];formChoiceIds.value=[]
   routeStack.value=[]
-  restoringView=true;search.value='';focusSearch.value='';metricReferenceFilter.value='all';metricSort.value='recent';restoringView=false
+  restoringView=true;search.value='';focusSearch.value='';restoringView=false
 }
 type ListProjection={ids:string[];cursor:string|null;latest:[string,Observation][];ready:string[];pages:number}
 const listKey=(section:PagedSection)=>scopeKey('list',section,search.value.trim())
@@ -675,61 +650,6 @@ function changeTimelineKind(kind:TimelineFilter){
   if(timelineKind.value===kind)return
   timelineKind.value=kind
   if(liveMode)void loadTimeline()
-}
-type ReferenceProjection={metrics:Metric[];latest:[string,Observation][]}
-async function loadReferenceIndex(force=false){
-  if(!selectedSpaceId.value)return
-  cancelPage();cancelSnapshot()
-  cancelMetricDetail()
-  const spaceId=selectedSpaceId.value,term=search.value.trim(),requestId=++liveLoadSequence
-  pagedError.value='';pagedCursor.value=null;metricSummaryError.value=''
-  const key=scopeKey('reference',term),hit=queryState.get<ReferenceProjection>(key)
-  invalidateReferenceIndex()
-  if(hit){referenceMetrics.value=hit.data.metrics;for(const [id,row] of hit.data.latest)referenceLatest.set(id,row);referenceTerm.value=term}
-  beginView(hit)
-  if(hit?.fresh&&!force){finishView(hit.updatedAt);return}
-  const controller=new AbortController();pageController=controller
-  const valid=()=>requestId===liveLoadSequence&&spaceId===selectedSpaceId.value&&!controller.signal.aborted
-  try{
-    const metrics:Metric[]=[],latest=new Map<string,Observation>()
-    let cursor:string|null=null
-    for(let pageIndex=0;pageIndex<40;pageIndex++){
-      if(!valid())return
-      const params=new URLSearchParams({limit:'50'})
-      if(term)params.set('search',term)
-      if(cursor)params.set('cursor',cursor)
-      const page=await getHealthPage(spaceId,'health_metric',params,controller.signal)
-      if(!valid())return
-      assertOwnScope(page.personId)
-      const rows=page.items.map(row=>decodeHealthRecord('metric',row) as Metric)
-      metrics.push(...rows)
-      // At most three scoped summary requests per 50-metric page, never the
-      // global observation snapshot. Keep exact counts hidden until complete.
-      const groups:string[][]=[]
-      for(let i=0;i<rows.length;i+=METRIC_PAGE_SIZE)groups.push(rows.slice(i,i+METRIC_PAGE_SIZE).map(row=>row.id))
-      const summaries=await Promise.all(groups.map(ids=>getMetricSummaries(spaceId,ids,controller.signal)))
-      if(!valid())return
-      for(const summary of summaries){
-        assertOwnScope(summary.personId)
-        for(const raw of summary.items){const row=decodeHealthRecord('observation',raw) as Observation;latest.set(row.metricId,row)}
-      }
-      mergeHealthRecords('metric',page.items)
-      cursor=page.nextCursor
-      if(!cursor)break
-    }
-    if(cursor)throw Error('指标数量超过本次完整统计上限，请缩小搜索范围')
-    if(!valid())return
-    referenceMetrics.value=[...new Map(metrics.map(metric=>[metric.id,metric])).values()]
-    referenceLatest.clear()
-    for(const [id,row] of latest)referenceLatest.set(id,row)
-    referenceTerm.value=term
-    queryState.set(scopeKey('reference',term),{metrics:referenceMetrics.value,latest:[...referenceLatest]},['metric','observation'],referenceMetrics.value.length+referenceLatest.size)
-    finishView()
-  }catch(e){
-    if(!valid())return
-    if(optionDenied(e))return
-    if(hit)failView(e,true);else{referenceError.value=e instanceof Error?e.message:'参考范围统计失败';liveStatus.value='ready'}
-  }finally{if(valid()){pageController=null;viewRefreshing.value=false}}
 }
 async function loadMetricTrend(metricId:string,force=false){
   metricTrendController?.abort()
@@ -935,7 +855,6 @@ async function loadLiveRecords(section:BodyTab|'detail'='focus',force=false,rebu
     const {kind,id}=selected.value
     await loadSelectedDetail(kind,id,force);return
   }
-  if(section==='metrics'&&!usesPagedSection('metrics')){await loadReferenceIndex(force);return}
   if(usesPagedSection(section)){await loadPagedSection(section,false,force,rebuild);return}
   cancelPage();cancelMetricDetail()
   const hit=queryState.get<string[]>(scopeKey('focus'))
@@ -1058,27 +977,13 @@ const timeline = computed(() => [
   ...demo.events.map(e=>({ id:e.id,kind:'event' as const,date:e.date,title:e.summary,meta:eventName(e)+(e.timeStart?' · '+e.timeStart:'') })),
   ...demo.assessments.map(a=>({ id:a.id,kind:'assessment' as const,date:a.assessedDate,title:a.title,meta:'评估记录' })),
 ].sort((a,b)=>b.date.localeCompare(a.date)))
-const metricState=(m:Metric)=>metricReferenceState(m,liveMode?referenceLatest.get(m.id):latestFor(m.id))
-const metricReferenceCounts=computed(()=>{
- const result:Record<MetricReferenceFilter,number>={all:0,within:0,outside:0,unknown:0}
- if(!metricSummariesReady.value)return result
- for(const metric of (liveMode?referenceMetrics.value:demo.metrics)){
-   if(!metric.name.toLowerCase().includes(search.value.trim().toLowerCase()))continue
-   const state=metricState(metric)
-   result.all++
-   result[state]++
- }
- return result
-})
 const filteredMetrics=computed(()=>{
-  if(liveMode&&usesPagedSection('metrics'))return pagedIds.value.map(id=>demo.metrics.find(row=>row.id===id)).filter((row):row is Metric=>!!row)
-  if(!metricSummariesReady.value)return []
-  const rows=(liveMode?referenceMetrics.value:demo.metrics).filter(m=>m.name.toLowerCase().includes(search.value.trim().toLowerCase())&&matchMetricReferenceFilter(metricState(m),metricReferenceFilter.value))
-  return sortMetricsByReading(rows,liveMode?referenceLatest:latestObservations.value,metricSort.value)
+  if(liveMode)return pagedIds.value.map(id=>demo.metrics.find(row=>row.id===id)).filter((row):row is Metric=>!!row)
+  return demo.metrics.filter(m=>m.name.toLowerCase().includes(search.value.trim().toLowerCase())).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN'))
 })
-const displayedMetrics=computed(()=>liveMode&&usesPagedSection('metrics')?filteredMetrics.value:filteredMetrics.value.slice(0,metricVisibleLimit.value))
-const metricRowLatest=(id:string)=>!liveMode?latestFor(id):usesPagedSection('metrics')?metricPageLatest.get(id):referenceLatest.get(id)
-const metricRowReady=(id:string)=>!liveMode||(usesPagedSection('metrics')?metricPageReady.has(id):metricSummariesReady.value)
+const displayedMetrics=computed(()=>liveMode?filteredMetrics.value:filteredMetrics.value.slice(0,metricVisibleLimit.value))
+const metricRowLatest=(id:string)=>!liveMode?latestFor(id):metricPageLatest.get(id)
+const metricRowReady=(id:string)=>!liveMode||metricPageReady.has(id)
 const filteredDocuments = computed(()=>liveMode?pagedIds.value.map(id=>demo.documents.find(row=>row.id===id)).filter((row):row is NonNullable<typeof row>=>!!row):demo.documents.filter(d=>d.title.includes(search.value) || d.issuerName.includes(search.value)))
 const filteredRegimens = computed(()=>liveMode?pagedIds.value.map(id=>demo.regimens.find(row=>row.id===id)).filter((row):row is NonNullable<typeof row>=>!!row):demo.regimens.filter(r=>r.name.includes(search.value)))
 const filteredTimeline = computed(()=>liveMode?timelineEntries.value:timeline.value.filter(e=>e.title.includes(search.value) || e.meta.includes(search.value)))
@@ -1286,12 +1191,12 @@ let lastBodyLocation:HealthLocation|null=null
 let lastBodyStack:HealthLocation[]=[]
 function locationKey(loc=location()):QueryKey{return scopeKey('view',loc.tab,loc.section,loc.record?.kind??null,loc.record?.id??null)}
 function saveViewState(){
-  viewStates.save(locationKey(),{search:search.value,timelineKind:timelineKind.value,metricFilter:metricReferenceFilter.value,metricSort:metricSort.value,scroll:window.scrollY,visibleLimit:metricVisibleLimit.value,trendRange:trendRange.value,mapView:mapView.value,mapSelected:mapSelectedConcern.value,concernPages:{...concernPage},documentRelated:documentRelatedActivated.value,focusSearch:focusSearch.value})
+  viewStates.save(locationKey(),{search:search.value,timelineKind:timelineKind.value,scroll:window.scrollY,visibleLimit:metricVisibleLimit.value,trendRange:trendRange.value,mapView:mapView.value,mapSelected:mapSelectedConcern.value,concernPages:{...concernPage},documentRelated:documentRelatedActivated.value,focusSearch:focusSearch.value})
 }
 function restoreViewState(loc:HealthLocation){
   const state=viewStates.restore(locationKey(loc))
   restoringView=true
-  search.value=state?.search??'';timelineKind.value=state?.timelineKind??'all';metricReferenceFilter.value=state?.metricFilter??'all';metricSort.value=state?.metricSort??'recent';metricVisibleLimit.value=state?.visibleLimit??40;trendRange.value=state?.trendRange??'3'
+  search.value=state?.search??'';timelineKind.value=state?.timelineKind??'all';metricVisibleLimit.value=state?.visibleLimit??40;trendRange.value=state?.trendRange??'3'
   mapView.value=state?.mapView??'front';mapSelectedConcern.value=state?.mapSelected??null
   for(const key of Object.keys(concernPage) as ConcernList[])concernPage[key]=state?.concernPages[key]??0
   documentRelatedActivated.value=state?.documentRelated??false;focusSearch.value=state?.focusSearch??''
@@ -1305,6 +1210,7 @@ function leaveView(save=true){
   activeRelationCard.value=null;relationLoading.value=false;relationReadState.value='idle';relationReadError.value='';relationError.value='';concernLinks.value=[]
   detailMissing.value=false;viewError.value='';viewUpdatedAt.value=null;viewHasData.value=false;rebuildRequired.value=false
 }
+const readStatusText=computed(()=>viewRefreshing.value||relationLoading.value&&relationReadState.value==='ready'?'正在更新当前页面…':viewUpdatedAt.value!==null?'最近读取 '+new Date(viewUpdatedAt.value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'')
 const viewBusy=computed(()=>viewRefreshing.value||liveStatus.value==='loading'||pagedLoadingMore.value||metricSummaryLoading.value||timelineLoading.value||metricHistoryLoading.value||metricTrendLoading.value||relationLoading.value||Object.values(concernRefreshing).some(Boolean)||documentRelatedState.value==='loading'||documentRelatedRefreshing.value)
 async function activateHealthView(force=false,rebuild=false){
   if(!liveMode||!selectedSpaceId.value||activeTab.value!=='body')return
@@ -1896,30 +1802,26 @@ function detailName(kind: HealthKind,record:any) {
         <section v-if="liveMode&&liveStatus!=='error'&&(scopeChecking||!selectedSpaceId)&&activeTab==='body'" class="body-view health-scope-layout" aria-busy="true">
           <HealthPageHeader :title="selected?kindLabel[selected.kind]:'身体健康'" :subtitle="selected?undefined:'健康问题、指标、事件与资料'"
             :agent-enabled="false" refresh-enabled refresh-disabled>
+            <template v-if="selected" #read-status><HealthReadStatus class="header-read-status" text="正在验证访问权限…"/></template>
             <template #actions>
               <button class="primary-button" type="button" disabled><Plus :size="17"/>{{ selected?'记录操作':bodyCreateAction.label }}</button>
             </template>
           </HealthPageHeader>
-          <nav v-if="!selected" class="sub-navigation" aria-label="身体页面导航">
+          <div v-if="!selected" class="body-nav-status"><nav class="sub-navigation" aria-label="身体页面导航">
             <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" disabled>{{ item.title }}</button>
-          </nav>
-          <div class="health-query-status" role="status">正在验证访问权限…</div>
+          </nav><HealthReadStatus class="body-read-status" text="正在验证访问权限…"/></div>
           <HealthSkeleton v-if="selected" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在验证记录访问权限" :rows="3"/>
           <div v-else-if="bodyTab==='focus'" class="body-overview">
             <BodyOverview :concerns="[]" :bindings="[]" :attention-by-concern="{}"
               :view="mapView" :selected-concern-id="null" loading locked/>
           </div>
           <template v-else>
-            <div class="list-toolbar"><label class="search-field"><Search :size="17"/><input disabled aria-label="搜索当前内容" placeholder="搜索当前内容"/></label></div>
+            <div class="list-toolbar body-list-toolbar"><label class="search-field"><Search :size="17"/><input disabled aria-label="搜索当前内容" placeholder="搜索当前内容"/></label><HealthTimelineFilters v-if="bodyTab==='timeline'" selected-kind="all" disabled/></div>
             <div class="list-panel">
               <template v-if="bodyTab==='metrics'">
-                <div class="metric-reference-filters" role="group" aria-label="按参考范围筛选健康指标">
-                  <button v-for="option in metricReferenceChoices" :key="option.value" type="button" disabled>{{ option.label }}</button>
-                </div>
-                <div class="metric-sort-toolbar"><span class="quiet-caption">状态依据各指标最近一次测量，并非当前诊断</span><label class="metric-sort-field"><span>排序</span><select disabled aria-label="健康指标排序"><option>最近测量优先</option></select></label></div>
                 <HealthSkeleton variant="metric" label="正在验证指标访问权限" :rows="5"/>
               </template>
-              <div v-else-if="bodyTab==='timeline'" inert><HealthTimeline :entries="[]" selected-kind="all" :search-active="false" partial loading :ready="false"/></div>
+              <div v-else-if="bodyTab==='timeline'" inert><HealthTimeline :entries="[]" selected-kind="all" :search-active="false" partial loading :ready="false" hide-filters/></div>
               <HealthSkeleton v-else :variant="bodyTab==='regimens'?'regimen':'list'" label="正在验证列表访问权限" :rows="5"/>
             </div>
           </template>
@@ -1997,13 +1899,9 @@ function detailName(kind: HealthKind,record:any) {
                 <button type="button" class="icon-button destructive" :title="liveMode?'删除健康记录':'删除演示记录'"
                   :aria-label="liveMode?'删除健康记录':'删除演示记录'" :disabled="deleting||saving" :aria-busy="deleting" @click="removeCurrent"><Trash2 :size="18"/></button>
               </template>
+              <template v-if="liveMode&&!viewError&&!rebuildRequired" #read-status><HealthReadStatus class="header-read-status" :text="readStatusText"/></template>
+              <template v-if="liveMode&&(viewError||rebuildRequired)" #read-problem><HealthReadStatus class="header-read-problem" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></template>
             </HealthPageHeader>
-            <div v-if="liveMode" class="health-query-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div>
             <HealthSkeleton v-if="liveMode&&liveStatus==='loading'&&!viewHasData" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在加载记录详情" :rows="3"/>
             <div v-else-if="selected.kind==='concern'" class="detail-columns concern-detail">
               <!-- Four product-purpose cards. Relation management is hidden by default,
@@ -2279,13 +2177,10 @@ function detailName(kind: HealthKind,record:any) {
           </template>
 
           <template v-else-if="selected&&liveMode">
-            <HealthPageHeader title="记录详情" can-back :agent-open="agentOpen" :agent-enabled="false" :refresh-enabled="liveMode" :refreshing="viewBusy" @refresh="refreshCurrentView()" @back="back"/>
-            <div v-if="liveMode" class="health-query-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div>
+            <HealthPageHeader title="记录详情" can-back :agent-open="agentOpen" :agent-enabled="false" :refresh-enabled="liveMode" :refreshing="viewBusy" @refresh="refreshCurrentView()" @back="back">
+              <template v-if="liveMode&&!viewError&&!rebuildRequired" #read-status><HealthReadStatus class="header-read-status" :text="readStatusText"/></template>
+              <template v-if="liveMode&&(viewError||rebuildRequired)" #read-problem><HealthReadStatus class="header-read-problem" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></template>
+            </HealthPageHeader>
             <HealthSkeleton v-if="liveStatus==='loading'" :variant="selected.kind==='metric'?'metric-detail':selected.kind==='concern'?'concern-detail':'detail'" label="正在加载记录详情" :rows="3"/>
             <p v-else-if="detailMissing" class="empty-inline">此记录当前不可见或已删除。</p>
           </template>
@@ -2304,15 +2199,10 @@ function detailName(kind: HealthKind,record:any) {
                 </button>
               </template>
             </HealthPageHeader>
-            <nav class="sub-navigation" aria-label="身体页面导航">
+            <div class="body-nav-status"><nav class="sub-navigation" aria-label="身体页面导航">
               <button v-for="item in bodyTabs" :key="item.id" :class="{active:bodyTab===item.id}" type="button" @click="changeBodyTab(item.id)">{{ item.title }}</button>
             </nav>
-            <div v-if="liveMode" class="health-query-status" aria-live="polite">
-                <span v-if="viewError" role="alert">{{ viewError }} <button type="button" class="inline-link" @click="refreshCurrentView()">重试</button></span>
-                <span v-else-if="rebuildRequired">已加载的记录较多，保留上次数据。 <button type="button" class="inline-link" @click="refreshCurrentView(true)">重新加载首批</button></span>
-                <span v-else-if="viewRefreshing||relationLoading&&relationReadState==='ready'">正在更新当前页面…</span>
-                <span v-else-if="viewUpdatedAt!==null">最近读取 {{ new Date(viewUpdatedAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) }}</span>
-              </div>
+            <HealthReadStatus v-if="liveMode" class="body-read-status" :text="readStatusText" :error="viewError" :rebuild="rebuildRequired" @retry="refreshCurrentView()" @rebuild="refreshCurrentView(true)"/></div>
             <div v-if="bodyTab==='focus'" class="body-overview">
               <BodyOverview
                 :concerns="focusConcerns"
@@ -2331,26 +2221,15 @@ function detailName(kind: HealthKind,record:any) {
               />
             </div>
             <template v-else-if="bodyTab!=='focus'">
-              <div class="list-toolbar">
+              <div class="list-toolbar body-list-toolbar">
                 <label class="search-field"><Search :size="17"/><input v-model="search" maxlength="100"
                   aria-label="搜索当前内容" placeholder="搜索当前内容"/></label>
+                <HealthTimelineFilters v-if="bodyTab==='timeline'" :selected-kind="timelineKind" @update:selected-kind="changeTimelineKind"/>
               </div>
               
               <div class="list-panel">
                 <template v-if="bodyTab==='metrics'">
-                  <div class="metric-reference-filters" role="group" aria-label="按参考范围筛选健康指标">
-                    <button v-for="option in metricReferenceChoices" :key="option.value" type="button"
-                      :class="{active:metricReferenceFilter===option.value}"
-                      :aria-pressed="metricReferenceFilter===option.value"
-                      @click="selectMetricReferenceFilter(option.value)">
-                      {{ option.label }} <small v-if="metricSummariesReady">{{ metricReferenceCounts[option.value] }}</small>
-                    </button>
-                  </div>
-                  <div class="metric-sort-toolbar">
-                    <span class="quiet-caption">状态依据各指标最近一次测量，并非当前诊断</span>
-                    <label class="metric-sort-field"><span>排序</span><select :value="metricSort" aria-label="健康指标排序" @change="changeMetricSort"><option value="recent">最近测量优先</option><option value="old">最早测量优先</option><option value="name">指标名称</option></select></label>
-                  </div>
-                  <HealthSkeleton v-if="liveMode&&liveStatus==='loading'" variant="metric" :label="usesPagedSection('metrics')?'正在加载指标':'正在读取指标及最近测量'" :rows="5"/>
+                  <HealthSkeleton v-if="liveMode&&liveStatus==='loading'" variant="metric" label="正在加载指标" :rows="5"/>
                   <div v-for="m in displayedMetrics" :key="m.id" class="list-row metric-list-row">
                     <button class="metric-row-open" type="button" @click="show('metric',m.id)">
                       <span class="list-icon"><Activity :size="19"/></span>
@@ -2360,14 +2239,14 @@ function detailName(kind: HealthKind,record:any) {
                     <ReferenceIndicator v-if="metricRowReady(m.id)&&metricRowLatest(m.id)" :comparison="referenceFor(metricRowLatest(m.id)!,m)?.comparison" interactive/>
                     <button type="button" class="metric-row-chevron" :aria-label="'查看 '+m.name" @click="show('metric',m.id)"><ChevronRight :size="18"/></button>
                   </div>
-                  <div v-if="(!liveMode||!usesPagedSection('metrics'))&&metricVisibleLimit<filteredMetrics.length" class="list-toolbar"><button class="quiet-button" type="button" @click="metricVisibleLimit+=40">显示更多指标（{{ Math.min(metricVisibleLimit,filteredMetrics.length) }} / {{ filteredMetrics.length }}）</button></div>
-                  <p v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!referenceError&&!pagedCursor&&!filteredMetrics.length" class="empty-inline metric-reference-empty">
-                    {{ search.trim()?'没有找到符合条件的指标。':metricReferenceFilter==='all'?'还没有指标，添加后可以查看测量变化。':'目前没有这类指标，可以切换其他筛选。' }}
+                  <div v-if="!liveMode&&metricVisibleLimit<filteredMetrics.length" class="list-toolbar"><button class="quiet-button" type="button" @click="metricVisibleLimit+=40">显示更多指标（{{ Math.min(metricVisibleLimit,filteredMetrics.length) }} / {{ filteredMetrics.length }}）</button></div>
+                  <p v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!pagedCursor&&!filteredMetrics.length" class="empty-inline metric-reference-empty">
+                    {{ search.trim()?'没有找到符合条件的指标。':'还没有指标，添加后可以查看测量变化。' }}
                   </p>
                 </template>
                 <template v-if="bodyTab==='timeline'">
                   <HealthTimeline :entries="filteredTimeline" :selected-kind="timelineKind" :search-active="Boolean(search.trim())"
-                    :partial="liveMode" :has-more="timelineMore" :loading="timelineLoading" :ready="!liveMode||viewHasData" :refreshing="liveMode&&(viewRefreshing||rebuildRequired||!!viewError)" :error="timelineError"
+                    :partial="liveMode" hide-filters :has-more="timelineMore" :loading="timelineLoading" :ready="!liveMode||viewHasData" :refreshing="liveMode&&(viewRefreshing||rebuildRequired||!!viewError)" :error="timelineError"
                     @update:selected-kind="changeTimelineKind" @open="show"/>
                   <div v-if="liveMode&&timelineError" class="list-toolbar"><button class="quiet-button" type="button" @click="loadTimeline(timelineMore)">重试</button></div>
                   <div v-else-if="liveMode&&timelineMore&&!rebuildRequired" class="list-toolbar"><button class="quiet-button" type="button" :disabled="timelineLoading" @click="loadTimeline(true)">{{ timelineLoading?'正在加载…':search.trim()?'继续搜索更早记录':'加载更多' }}</button></div>
@@ -2376,7 +2255,6 @@ function detailName(kind: HealthKind,record:any) {
                 <template v-if="bodyTab==='documents'"><button v-for="d in filteredDocuments" :key="d.id" class="list-row" type="button" @click="show('document',d.id)"><span class="list-icon"><FileText :size="19"/></span><span class="row-main"><b>{{ d.title }}</b><small>{{ docName(d) }} · {{ displayDate(d.issuedDate) }}</small></span><ChevronRight :size="18"/></button></template>
                 <template v-if="bodyTab==='regimens'"><button v-for="r in filteredRegimens" :key="r.id" class="list-row" type="button" @click="show('regimen',r.id)"><span class="list-icon"><ListChecks :size="19"/></span><span class="row-main"><b>{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }} · {{ r.recurrence==='daily'?'每日':r.recurrence==='weekly'?'每周':'不重复' }}</small></span><span class="status-chip">{{ labelFrom(regimenStatuses,r.status) }}</span><ChevronRight :size="18"/></button></template>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedError" role="alert" class="empty-inline">{{ pagedError }} <button type="button" class="inline-link" @click="loadPagedSection(bodyTab,Boolean(pagedCursor)&&!pagedError.startsWith('刷新失败'))">重试</button></div>
-                <div v-if="liveMode&&bodyTab==='metrics'&&!usesPagedSection('metrics')&&referenceError" role="alert" class="empty-inline">{{ referenceError }} <button type="button" class="inline-link" @click="loadReferenceIndex(true)">重试统计</button></div>
                 <div v-if="liveMode&&bodyTab==='metrics'&&metricSummaryError" role="alert" class="empty-inline">{{ metricSummaryError }} <button class="inline-link" type="button" @click="loadPagedSection('metrics')">重新加载指标</button></div>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedCursor&&!rebuildRequired&&!pagedError&&!metricSummaryError" class="list-toolbar"><button class="quiet-button" type="button"  :disabled="pagedLoadingMore||metricSummaryLoading||pagedRefreshing" @click="loadPagedSection(bodyTab,true)">{{ pagedLoadingMore?'正在加载更多…':metricSummaryLoading?'正在读取最新值…':'加载更多' }}</button></div>
                 <div v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!pagedCursor&&((bodyTab==='documents'&&!filteredDocuments.length)||(bodyTab==='regimens'&&!filteredRegimens.length))" class="empty-state"><Search :size="26"/><b>没有找到相关内容</b><span>试试其他关键词，或添加一条新记录。</span></div>

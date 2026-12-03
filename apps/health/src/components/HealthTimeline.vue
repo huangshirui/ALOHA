@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import HealthTimelineFilters from './HealthTimelineFilters.vue'
 import { BadgeCheck, CalendarDays, ChevronRight, ClipboardCheck, Search } from 'lucide-vue-next'
 import {
   groupTimeline,
@@ -11,6 +12,7 @@ const props=defineProps<{
   selectedKind:TimelineFilter
   searchActive:boolean
   partial?:boolean
+  hideFilters?:boolean
   hasMore?:boolean
   loading?:boolean
   ready?:boolean
@@ -21,12 +23,6 @@ const emit=defineEmits<{
   'update:selectedKind':[kind:TimelineFilter]
   open:[kind:TimelineKind,id:string]
 }>()
-const filters=[
-  {id:'all' as TimelineFilter,label:'全部'},
-  {id:'observation' as TimelineFilter,label:'测量'},
-  {id:'event' as TimelineFilter,label:'事件'},
-  {id:'assessment' as TimelineFilter,label:'评估'},
-]
 const kindIcon={observation:ClipboardCheck,event:CalendarDays,assessment:BadgeCheck}
 const groups=computed(()=>groupTimeline(props.entries,props.selectedKind))
 const counts=computed(()=>({
@@ -39,13 +35,7 @@ const counts=computed(()=>({
 
 <template>
   <section class="health-timeline" aria-label="按时间排列的健康记录">
-    <div class="timeline-filters" role="group" aria-label="按记录类型筛选">
-      <button v-for="option in filters" :key="option.id" type="button"
-        :class="{active:selectedKind===option.id}" :aria-pressed="selectedKind===option.id"
-        @click="emit('update:selectedKind',option.id)">
-        {{ option.label }} <span v-if="!partial" class="timeline-filter-count">{{ counts[option.id] }}</span>
-      </button>
-    </div>
+    <HealthTimelineFilters v-if="!hideFilters" class="timeline-filter-spaced" :selected-kind="selectedKind" :counts="partial?undefined:counts" @update:selected-kind="emit('update:selectedKind',$event)"/>
 
     <div v-if="groups.length" class="timeline-groups">
       <section v-for="month in groups" :key="month.key" class="timeline-month"
@@ -99,20 +89,8 @@ const counts=computed(()=>({
 
 <style scoped>
 .health-timeline {min-width:0;}
-.timeline-filters {display:flex;align-items:center;gap:.35rem;flex-wrap:wrap;margin:0 0 var(--health-space-5);}
-.timeline-filters button {
-  display:inline-flex;align-items:center;gap:.35rem;min-height:2.35rem;
-  border:1px solid transparent;border-radius:var(--health-radius-pill);padding:.42rem .8rem;
-  background:transparent;color:var(--health-muted);font-size:var(--health-type-label);font-weight:570;
-}
-.timeline-filters button.active {
-  border-color:var(--health-border);background:var(--health-surface);color:var(--health-brand-strong);font-weight:700;
-}
-.timeline-filters button:hover:not(.active) {background:var(--health-surface-secondary);color:var(--health-ink);}
-.timeline-filters button:focus-visible,.timeline-entry:focus-visible {
-  outline:2px solid var(--health-brand);outline-offset:2px;
-}
-.timeline-filter-count {font-size:var(--health-type-caption);color:var(--health-muted);font-variant-numeric:tabular-nums;}
+.timeline-filter-spaced {margin-bottom:var(--health-space-4)}
+.timeline-entry:focus-visible {outline:2px solid var(--health-brand);outline-offset:2px;}
 .timeline-groups {display:grid;gap:var(--health-space-6);}
 .timeline-placeholder i{display:block;background:var(--health-border);border-radius:.3rem;opacity:.65;height:.7rem;width:75%}
 .timeline-placeholder .timeline-placeholder-month{width:5rem;height:.9rem}.timeline-placeholder .timeline-date i{width:1.6rem;margin-left:auto}.timeline-placeholder .timeline-copy i+i{width:48%;height:.6rem}
@@ -156,8 +134,6 @@ const counts=computed(()=>({
 .timeline-empty strong {color:var(--health-ink);font-size:var(--health-type-body);}
 .timeline-empty span {font-size:var(--health-type-caption);line-height:1.6;}
 @media(max-width:47.999rem){
-  .timeline-filters {gap:.2rem;margin-bottom:var(--health-space-4);}
-  .timeline-filters button {padding:.42rem .65rem;}
   .timeline-day {grid-template-columns:2.7rem minmax(0,1fr);column-gap:.35rem;}
   .timeline-date strong {font-size:1.02rem;}
   .timeline-item {grid-template-columns:1.45rem minmax(0,1fr);}
