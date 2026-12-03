@@ -36,10 +36,10 @@ import MetricTrend from './components/MetricTrend.vue'
 import ReferenceIndicator from './components/ReferenceIndicator.vue'
 import HealthSkeleton from './components/HealthSkeleton.vue'
 import { latestObservationIndex, concernContentState } from './health-loading-ux'
-import {matchMetricReferenceFilter, metricReferenceState, type MetricReferenceFilter} from './metric-reference-filter'
+import {matchMetricReferenceFilter, metricReferenceState, sortMetricsByReading, type MetricReferenceFilter, type MetricSort} from './metric-reference-filter'
 import type { TimelineFilter, TimelineKind, TimelineEntry } from './health-timeline'
 import {mergeTimelinePage,newTimelineStreams,type TimelineStream} from './health-timeline-page'
-import { compareReference,formatReferenceRange,parseReferenceDraft,validateReferenceDraft } from './health-reference'
+import { compareReference,formatReferenceRange,referenceBasisLabel,parseReferenceDraft,validateReferenceDraft } from './health-reference'
 import { removeConcernPoint, seedBodyBindings, setConcernPoint, type BodyMapBinding, type BodyPoint, type BodyView } from './body-map'
 import { concernAttentionOptions, attentionColor, parseConcernAttention, type ConcernAttention } from './concern-attention'
 import { primaryAction, recordChoices, saveDestination, type HealthLocation } from './health-journeys'
@@ -194,6 +194,7 @@ async function saveQuickMetric(){
 const search = ref('')
 const timelineKind = ref<TimelineFilter>('all')
 const metricReferenceFilter=ref<MetricReferenceFilter>('all')
+const metricSort=ref<MetricSort>('recent')
 const metricReferenceChoices=[
  {value:'all' as const,label:'全部'},
  {value:'within' as const,label:'范围内'},
@@ -266,7 +267,7 @@ const viewRefreshing=ref(false)
 const viewError=ref('')
 const viewUpdatedAt=ref<number|null>(null)
 const rebuildRequired=ref(false)
-const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;metricFilter:MetricReferenceFilter;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
+const viewStates=new HealthViewState<{search:string;timelineKind:TimelineFilter;metricFilter:MetricReferenceFilter;metricSort:MetricSort;scroll:number;visibleLimit:number;trendRange:'1'|'3'|'5'|'all';mapView:BodyView;mapSelected:string|null;concernPages:Record<ConcernList,number>;documentRelated:boolean;focusSearch:string}>()
 let restoringView=false
 function invalidateHealth(...tags:QueryTag[]){
   queryState.invalidate(...tags)
@@ -353,11 +354,18 @@ let timelineRounds=0
 let pageController:AbortController|null=null
 let pageSearchTimer:ReturnType<typeof setTimeout>|undefined
 const isPagedSection=(section:string):section is PagedSection=>section==='metrics'||section==='documents'||section==='regimens'
-const usesPagedSection=(section:string):section is PagedSection=>isPagedSection(section)&&(section!=='metrics'||metricReferenceFilter.value==='all')
+const usesPagedSection=(section:string):section is PagedSection=>isPagedSection(section)&&(section!=='metrics'||metricReferenceFilter.value==='all'&&metricSort.value==='name')
 function selectMetricReferenceFilter(filter:MetricReferenceFilter){
   if(metricReferenceFilter.value===filter)return
   metricReferenceFilter.value=filter
   if(liveMode)void loadLiveRecords('metrics')
+}
+function changeMetricSort(event:Event){
+  const next=(event.target as HTMLSelectElement).value as MetricSort
+  if(next===metricSort.value)return
+  const wasPaged=usesPagedSection('metrics')
+  metricSort.value=next
+  if(liveMode&&wasPaged!==usesPagedSection('metrics'))void loadLiveRecords('metrics')
 }
 function cancelPage(){
   pageController?.abort();pageController=null
@@ -372,7 +380,7 @@ watch(search,()=>{
   pagedIds.value=[];pagedCursor.value=null;pagedError.value='';metricPageLatest.clear();metricPageReady.clear();metricSummaryError.value=''
   viewHasData.value=false;viewError.value='';viewUpdatedAt.value=null;timelineEntries.value=[];timelineMore.value=false;timelineError.value='';timelineLoading.value=bodyTab.value==='timeline';invalidateReferenceIndex()
   liveStatus.value='loading'
-  pageSearchTimer=setTimeout(()=>{pageSearchTimer=undefined;if(bodyTab.value==='timeline')void loadTimeline();else if(bodyTab.value==='metrics'&&metricReferenceFilter.value!=='all')void loadReferenceIndex();else void loadPagedSection(bodyTab.value as PagedSection)},250)
+  pageSearchTimer=setTimeout(()=>{pageSearchTimer=undefined;if(bodyTab.value==='timeline')void loadTimeline();else if(bodyTab.value==='metrics'&&!usesPagedSection('metrics'))void loadReferenceIndex();else void loadPagedSection(bodyTab.value as PagedSection)},250)
 },{flush:'sync'})
 const concernLinks=ref<ConcernRelation[]>([])
 const relationLoading=ref(false)
@@ -380,7 +388,7 @@ const relationReadState=ref<'idle'|'loading'|'ready'|'error'>('idle')
 const relationReadError=ref('')
 const concernContent=computed(()=>concernContentState(liveMode,liveStatus.value,relationReadState.value))
 const metricVisibleLimit=ref(40)
-watch([search,metricReferenceFilter],()=>{if(!restoringView)metricVisibleLimit.value=40},{flush:'sync'})
+watch([search,metricReferenceFilter,metricSort],()=>{if(!restoringView)metricVisibleLimit.value=40},{flush:'sync'})
 const relationBusy=ref(false)
 const relationError=ref('')
 const relationKind=ref<ConcernTargetKind>('metric')
@@ -529,7 +537,7 @@ function clearLiveRecords() {
   quickMetricOpen.value=false;quickMetric.name='';metricSearch.value='';formReferenceOpen.value=false
   activeRelationCard.value=null;relationOptionIds.value=[];formChoiceIds.value=[]
   routeStack.value=[]
-  restoringView=true;search.value='';focusSearch.value='';metricReferenceFilter.value='all';restoringView=false
+  restoringView=true;search.value='';focusSearch.value='';metricReferenceFilter.value='all';metricSort.value='recent';restoringView=false
 }
 type ListProjection={ids:string[];cursor:string|null;latest:[string,Observation][];ready:string[];pages:number}
 const listKey=(section:PagedSection)=>scopeKey('list',section,search.value.trim())
@@ -927,7 +935,7 @@ async function loadLiveRecords(section:BodyTab|'detail'='focus',force=false,rebu
     const {kind,id}=selected.value
     await loadSelectedDetail(kind,id,force);return
   }
-  if(section==='metrics'&&metricReferenceFilter.value!=='all'){await loadReferenceIndex(force);return}
+  if(section==='metrics'&&!usesPagedSection('metrics')){await loadReferenceIndex(force);return}
   if(usesPagedSection(section)){await loadPagedSection(section,false,force,rebuild);return}
   cancelPage();cancelMetricDetail()
   const hit=queryState.get<string[]>(scopeKey('focus'))
@@ -1060,7 +1068,8 @@ const metricReferenceCounts=computed(()=>{
 const filteredMetrics=computed(()=>{
   if(liveMode&&usesPagedSection('metrics'))return pagedIds.value.map(id=>demo.metrics.find(row=>row.id===id)).filter((row):row is Metric=>!!row)
   if(!metricSummariesReady.value)return []
-  return (liveMode?referenceMetrics.value:demo.metrics).filter(m=>m.name.toLowerCase().includes(search.value.trim().toLowerCase())&&matchMetricReferenceFilter(metricState(m),metricReferenceFilter.value))
+  const rows=(liveMode?referenceMetrics.value:demo.metrics).filter(m=>m.name.toLowerCase().includes(search.value.trim().toLowerCase())&&matchMetricReferenceFilter(metricState(m),metricReferenceFilter.value))
+  return sortMetricsByReading(rows,liveMode?referenceLatest:latestObservations.value,metricSort.value)
 })
 const displayedMetrics=computed(()=>liveMode&&usesPagedSection('metrics')?filteredMetrics.value:filteredMetrics.value.slice(0,metricVisibleLimit.value))
 const metricRowLatest=(id:string)=>!liveMode?latestFor(id):usesPagedSection('metrics')?metricPageLatest.get(id):referenceLatest.get(id)
@@ -1272,12 +1281,12 @@ let lastBodyLocation:HealthLocation|null=null
 let lastBodyStack:HealthLocation[]=[]
 function locationKey(loc=location()):QueryKey{return scopeKey('view',loc.tab,loc.section,loc.record?.kind??null,loc.record?.id??null)}
 function saveViewState(){
-  viewStates.save(locationKey(),{search:search.value,timelineKind:timelineKind.value,metricFilter:metricReferenceFilter.value,scroll:window.scrollY,visibleLimit:metricVisibleLimit.value,trendRange:trendRange.value,mapView:mapView.value,mapSelected:mapSelectedConcern.value,concernPages:{...concernPage},documentRelated:documentRelatedActivated.value,focusSearch:focusSearch.value})
+  viewStates.save(locationKey(),{search:search.value,timelineKind:timelineKind.value,metricFilter:metricReferenceFilter.value,metricSort:metricSort.value,scroll:window.scrollY,visibleLimit:metricVisibleLimit.value,trendRange:trendRange.value,mapView:mapView.value,mapSelected:mapSelectedConcern.value,concernPages:{...concernPage},documentRelated:documentRelatedActivated.value,focusSearch:focusSearch.value})
 }
 function restoreViewState(loc:HealthLocation){
   const state=viewStates.restore(locationKey(loc))
   restoringView=true
-  search.value=state?.search??'';timelineKind.value=state?.timelineKind??'all';metricReferenceFilter.value=state?.metricFilter??'all';metricVisibleLimit.value=state?.visibleLimit??40;trendRange.value=state?.trendRange??'3'
+  search.value=state?.search??'';timelineKind.value=state?.timelineKind??'all';metricReferenceFilter.value=state?.metricFilter??'all';metricSort.value=state?.metricSort??'recent';metricVisibleLimit.value=state?.visibleLimit??40;trendRange.value=state?.trendRange??'3'
   mapView.value=state?.mapView??'front';mapSelectedConcern.value=state?.mapSelected??null
   for(const key of Object.keys(concernPage) as ConcernList[])concernPage[key]=state?.concernPages[key]??0
   documentRelatedActivated.value=state?.documentRelated??false;focusSearch.value=state?.focusSearch??''
@@ -2160,9 +2169,13 @@ function detailName(kind: HealthKind,record:any) {
                 <div class="metric-summary">
                   <div class="metric-hero">
                     <span class="metric-value-row"><strong>{{ metricLatestPending?(metricHistoryError?'读取失败':metricHistoryRebuild?'待更新':'加载中…'):metricDetailLatest ? observationValue(metricDetailLatest,current) : '暂无记录' }}</strong>
-                      <ReferenceIndicator v-if="metricDetailLatest&&(!liveMode||metricHistoryReady)" :comparison="referenceFor(metricDetailLatest,current)?.comparison"/>
+                      <ReferenceIndicator v-if="metricDetailLatest&&(!liveMode||metricHistoryReady)" :comparison="referenceFor(metricDetailLatest,current)?.comparison" interactive/>
                     </span>
-                    <span>{{ metricLatestPending?'正在确认最新记录':metricDetailLatest ? '最新记录 · '+displayDate(metricDetailLatest.observedDate) : '还没有观测记录' }}</span>
+                    <span>{{ metricLatestPending?'正在确认最新记录':metricDetailLatest ? '最新测量 · '+displayDate(metricDetailLatest.observedDate) : '还没有观测记录' }}</span>
+                    <template v-if="metricDetailLatest&&(!liveMode||metricHistoryReady)">
+                      <span v-if="referenceFor(metricDetailLatest,current)?.comparison">{{ referenceBasisLabel(referenceFor(metricDetailLatest,current)!.comparison!) }} · {{ referenceFor(metricDetailLatest,current)!.comparison!.sourceNote }}</span>
+                      <span v-else-if="current.valueType==='number'">{{ referenceFor(metricDetailLatest,current)?.reason==='unit_mismatch'?'单位不同，暂不比较':'无可用参考范围，未判定' }}</span>
+                    </template>
                   </div>
                   <button class="primary-button metric-add-button" type="button" @click="openEditor('observation');draft.metricId=current.id;draft.unit=current.defaultUnit"><Plus :size="17"/> 记录一次</button>
                 </div>
@@ -2175,7 +2188,7 @@ function detailName(kind: HealthKind,record:any) {
                  </div>
                  <p v-if="liveMode&&metricHistoryReady&&current.valueType==='number'" class="helper-copy">截至最新观测日 · {{ trendWindowLabel }}</p>
                 <p v-if="current.valueType==='number' && (current.referenceLow!=null || current.referenceHigh!=null)" class="reference-range-note">
-                  参考范围：{{ metricRangeLabel(current) }} · {{ current.referenceSource||'来源未注明' }}
+                  指标默认参考范围：{{ metricRangeLabel(current) }} · {{ current.referenceSource||'来源未注明' }}
                   <span>仅用于比较，不代表医学诊断。</span>
                 </p>
                 <HealthSkeleton v-if="liveMode&&current.valueType==='number'&&(metricHistoryReady?!metricTrendReady&&!metricTrendError:!metricHistoryError)" label="正在加载完整趋势区间" variant="trend"/>
@@ -2205,7 +2218,7 @@ function detailName(kind: HealthKind,record:any) {
                 <div class="card-heading"><h2>记录详情</h2><span v-if="selected.kind==='assessment'" class="status-chip">{{ labelFrom(assessmentStatuses,current.status) }}</span><span v-else-if="selected.kind==='regimen'" class="status-chip">{{ labelFrom(regimenStatuses,current.status) }}</span></div>
                 <template v-if="selected.kind==='observation'">
                   <div class="metric-hero"><span class="metric-value-row"><strong>{{ valuePreview }}</strong>
-                      <ReferenceIndicator :comparison="referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))?.comparison"/></span>
+                      <ReferenceIndicator :comparison="referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))?.comparison" interactive/></span>
                     <span>{{ nameOfMetric(current.metricId) }}</span>
                   </div>
                   <dl class="detail-fields"><div><dt>记录日期</dt><dd>{{ displayDate(current.observedDate) }}</dd></div><div v-if="referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))?.comparison"><dt>本次比较依据</dt><dd>{{ formatReferenceRange(referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.range,referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.unit) }} · {{ referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.sourceNote }}{{ referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.source==='observation'?'（本次报告）':'（指标默认）' }}</dd></div>
@@ -2312,10 +2325,21 @@ function detailName(kind: HealthKind,record:any) {
                       @click="selectMetricReferenceFilter(option.value)">
                       {{ option.label }} <small v-if="metricSummariesReady">{{ metricReferenceCounts[option.value] }}</small>
                     </button>
-                  </div><HealthSkeleton v-if="liveMode&&liveStatus==='loading'" variant="metric" :label="metricReferenceFilter==='all'?'正在加载指标':'正在计算全部指标的参考范围'" :rows="5"/><button v-for="m in displayedMetrics" :key="m.id" class="list-row" type="button" @click="show('metric',m.id)"><span class="list-icon"><Activity :size="19"/></span><span class="row-main"><b>{{ m.name }}</b><small>{{ labelFrom(valueTypes,m.valueType) }} {{ m.defaultUnit?' · '+m.defaultUnit:'' }}</small></span><span class="metric-list-result"><strong class="list-value">{{ !metricRowReady(m.id)?(metricSummaryError?'读取失败':'加载中…'):metricRowLatest(m.id)?observationValue(metricRowLatest(m.id)!,m):'—' }}</strong>
-                    <ReferenceIndicator v-if="metricRowReady(m.id)&&metricRowLatest(m.id)"
-                      :comparison="referenceFor(metricRowLatest(m.id)!,m)?.comparison"/>
-                  </span><ChevronRight :size="18"/></button>
+                  </div>
+                  <div class="metric-sort-toolbar">
+                    <span class="quiet-caption">状态依据各指标最近一次测量，并非当前诊断</span>
+                    <label class="metric-sort-field"><span>排序</span><select :value="metricSort" aria-label="健康指标排序" @change="changeMetricSort"><option value="recent">最近测量优先</option><option value="old">最早测量优先</option><option value="name">指标名称</option></select></label>
+                  </div>
+                  <HealthSkeleton v-if="liveMode&&liveStatus==='loading'" variant="metric" :label="usesPagedSection('metrics')?'正在加载指标':'正在读取指标及最近测量'" :rows="5"/>
+                  <div v-for="m in displayedMetrics" :key="m.id" class="list-row metric-list-row">
+                    <button class="metric-row-open" type="button" @click="show('metric',m.id)">
+                      <span class="list-icon"><Activity :size="19"/></span>
+                      <span class="row-main"><b>{{ m.name }}</b><small v-if="metricRowReady(m.id)&&metricRowLatest(m.id)&&referenceFor(metricRowLatest(m.id)!,m)?.comparison">{{ referenceBasisLabel(referenceFor(metricRowLatest(m.id)!,m)!.comparison!) }}</small><small v-else>{{ labelFrom(valueTypes,m.valueType) }}{{ m.valueType==='number'&&metricRowReady(m.id)&&metricRowLatest(m.id)?' · 未判定':'' }}</small></span>
+                      <span class="metric-row-reading"><strong class="list-value">{{ !metricRowReady(m.id)?(metricSummaryError?'读取失败':'加载中…'):metricRowLatest(m.id)?observationValue(metricRowLatest(m.id)!,m):'—' }}</strong><small v-if="metricRowReady(m.id)">{{ metricRowLatest(m.id)?displayDate(metricRowLatest(m.id)!.observedDate):'暂无测量' }}</small></span>
+                    </button>
+                    <ReferenceIndicator v-if="metricRowReady(m.id)&&metricRowLatest(m.id)" :comparison="referenceFor(metricRowLatest(m.id)!,m)?.comparison" interactive/>
+                    <button type="button" class="metric-row-chevron" :aria-label="'查看 '+m.name" @click="show('metric',m.id)"><ChevronRight :size="18"/></button>
+                  </div>
                   <div v-if="(!liveMode||!usesPagedSection('metrics'))&&metricVisibleLimit<filteredMetrics.length" class="list-toolbar"><button class="quiet-button" type="button" @click="metricVisibleLimit+=40">显示更多指标（{{ Math.min(metricVisibleLimit,filteredMetrics.length) }} / {{ filteredMetrics.length }}）</button></div>
                   <p v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!referenceError&&!pagedCursor&&!filteredMetrics.length" class="empty-inline metric-reference-empty">
                     {{ search.trim()?'没有找到符合条件的指标。':metricReferenceFilter==='all'?'还没有指标，添加后可以查看测量变化。':'目前没有这类指标，可以切换其他筛选。' }}
@@ -2332,7 +2356,7 @@ function detailName(kind: HealthKind,record:any) {
                 <template v-if="bodyTab==='documents'"><button v-for="d in filteredDocuments" :key="d.id" class="list-row" type="button" @click="show('document',d.id)"><span class="list-icon"><FileText :size="19"/></span><span class="row-main"><b>{{ d.title }}</b><small>{{ docName(d) }} · {{ displayDate(d.issuedDate) }}</small></span><ChevronRight :size="18"/></button></template>
                 <template v-if="bodyTab==='regimens'"><button v-for="r in filteredRegimens" :key="r.id" class="list-row" type="button" @click="show('regimen',r.id)"><span class="list-icon"><ListChecks :size="19"/></span><span class="row-main"><b>{{ r.name }}</b><small>{{ labelFrom(regimenTypes,r.regimenType) }} · {{ r.recurrence==='daily'?'每日':r.recurrence==='weekly'?'每周':'不重复' }}</small></span><span class="status-chip">{{ labelFrom(regimenStatuses,r.status) }}</span><ChevronRight :size="18"/></button></template>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedError" role="alert" class="empty-inline">{{ pagedError }} <button type="button" class="inline-link" @click="loadPagedSection(bodyTab,Boolean(pagedCursor)&&!pagedError.startsWith('刷新失败'))">重试</button></div>
-                <div v-if="liveMode&&bodyTab==='metrics'&&metricReferenceFilter!=='all'&&referenceError" role="alert" class="empty-inline">{{ referenceError }} <button type="button" class="inline-link" @click="loadReferenceIndex(true)">重试统计</button></div>
+                <div v-if="liveMode&&bodyTab==='metrics'&&!usesPagedSection('metrics')&&referenceError" role="alert" class="empty-inline">{{ referenceError }} <button type="button" class="inline-link" @click="loadReferenceIndex(true)">重试统计</button></div>
                 <div v-if="liveMode&&bodyTab==='metrics'&&metricSummaryError" role="alert" class="empty-inline">{{ metricSummaryError }} <button class="inline-link" type="button" @click="loadPagedSection('metrics')">重新加载指标</button></div>
                 <div v-if="liveMode&&usesPagedSection(bodyTab)&&pagedCursor&&!rebuildRequired&&!pagedError&&!metricSummaryError" class="list-toolbar"><button class="quiet-button" type="button"  :disabled="pagedLoadingMore||metricSummaryLoading||pagedRefreshing" @click="loadPagedSection(bodyTab,true)">{{ pagedLoadingMore?'正在加载更多…':metricSummaryLoading?'正在读取最新值…':'加载更多' }}</button></div>
                 <div v-if="(!liveMode||viewHasData&&!viewRefreshing&&!rebuildRequired)&&!viewError&&!pagedError&&!pagedCursor&&((bodyTab==='documents'&&!filteredDocuments.length)||(bodyTab==='regimens'&&!filteredRegimens.length))" class="empty-state"><Search :size="26"/><b>没有找到相关内容</b><span>试试其他关键词，或添加一条新记录。</span></div>

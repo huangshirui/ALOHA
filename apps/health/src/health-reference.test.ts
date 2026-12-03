@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {chooseReferenceRange,compareReference,formatReferenceRange,parseReferenceDraft,validateReferenceDraft} from './health-reference'
+import {chooseReferenceRange,compareReference,formatReferenceRange,referenceBasisLabel,parseReferenceDraft,validateReferenceDraft} from './health-reference'
 const metric={valueType:'number',defaultUnit:'mmol/L',referenceLow:2,referenceHigh:4,referenceSource:'演示报告的范围'}
 const observation={valueNumber:3,unit:'mmol/L'}
 describe('Health reference range comparisons (not medical diagnoses)',()=>{
@@ -40,5 +40,18 @@ describe('Health reference range comparisons (not medical diagnoses)',()=>{
   const result=compareReference(metric,observation)
   expect(result.comparison?.label).toBe('在参考范围内')
   expect(result.comparison).not.toHaveProperty('diagnosis')
+ })
+})
+
+describe('Comparison evidence labels',()=>{
+ it('uses the original observation bounds even if the metric has no defaults',()=>{
+   const comparison=compareReference({valueType:'number',defaultUnit:''},{valueNumber:12,unit:'',referenceHigh:5,referenceSource:'合成报告'}).comparison!
+   expect(referenceBasisLabel(comparison)).toBe('本次参考范围 ≤ 5')
+   expect(comparison.sourceNote).toBe('合成报告')
+ })
+ it('identifies the metric default and preserves a missing source explicitly',()=>{
+   const comparison=compareReference({...metric,referenceSource:''},observation).comparison!
+   expect(referenceBasisLabel(comparison)).toBe('指标默认参考范围 2–4 mmol/L')
+   expect(comparison.sourceNote).toBe('来源未注明')
  })
 })
