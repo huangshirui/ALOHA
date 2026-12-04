@@ -1,0 +1,10 @@
+{
+  "appId": "synthetic-counter",
+  "mount": "/counter/",
+  "entry": "business.mjs",
+  "assets": {
+    "index.html": "index.html"
+  },
+  "models": {},
+  "relations": false
+}

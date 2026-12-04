@@ -7,7 +7,22 @@ class Capability extends RpcTarget{
  constructor(scope,manifest){super();this.#scope=scope;this.#manifest=manifest}
  async request(path,init={}){
   if(!this.#scope||this.#remaining--<=0||!requestAllowed(this.#manifest,path,init))return fail('capability_denied',403);
-  return this.#scope.call(this.#scope.base+path,init);
+  const scope=this.#scope,m=this.#manifest,method=init.method??'GET';
+  const has=(ref,write=false)=>ref?.kind==='record'&&Object.hasOwn(m.models,ref.modelKey)&&(!write||m.models[ref.modelKey]==='write');
+  const edgeOk=(e,write=false)=>e?.predicate==='relates_to'&&has(e.source,write)&&has(e.target);
+  const edge=/^\/semantic-relations\/rel_[A-Za-z0-9_-]+$/.test(path);
+  if(edge&&method==='DELETE'){
+   const found=await scope.call(scope.base+path);
+   if(!found.ok)return found;
+   if(!edgeOk((await found.json().catch(()=>null))?.data,true))return fail('capability_denied',403);
+  }
+  const result=await scope.call(scope.base+path,init);
+  if(!result.ok||method!=='GET'||!path.startsWith('/semantic-relations'))return result;
+  const body=await result.json().catch(()=>null);
+  if(edge)return edgeOk(body?.data)?Response.json(body,{status:result.status}):fail('capability_denied',403);
+  if(!Array.isArray(body?.data?.items))return fail('invalid_relation_response',502);
+  // Keep cursor unchanged; never expose edge or hydrated content from an undeclared model.
+  return Response.json({data:{items:body.data.items.filter(e=>edgeOk(e)),nextCursor:body.data.nextCursor}},{status:result.status});
  }
  close(){this.#scope=null}
 }

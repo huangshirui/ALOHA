@@ -32,7 +32,8 @@ export function requestAllowed(m,path,init={}){
  if(!m.relations)return false;
  if(u.pathname==='/semantic-relations'&&method==='GET'){
   const s=u.searchParams;const keys=['sourceModelKey','targetModelKey'].filter(k=>s.has(k));
-  return keys.length>0&&keys.every(k=>has(s.get(k)));
+  const allowed=['sourceModelKey','sourceRecordId','targetModelKey','targetRecordId','predicate','hydrate','limit','cursor'];
+  return keys.length>0&&keys.every(k=>has(s.get(k))&&s.has(k.replace('ModelKey','RecordId')))&&[...s.keys()].every(k=>allowed.includes(k)&&s.getAll(k).length===1)&&s.get('predicate')==='relates_to';
  }
  if(/^\/semantic-relations\/rel_[A-Za-z0-9_-]+$/.test(u.pathname)&&!u.search)return ['GET','DELETE'].includes(method); // Core checks both endpoints and source write; reviewed app checks edge ownership.
  if(u.pathname==='/models/batch'&&method==='POST'&&!u.search){

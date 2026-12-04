@@ -21,6 +21,7 @@ const config=JSON.parse(readFileSync(new URL('./wrangler.jsonc',import.meta.url)
 run(npm,['run','check']);
 run(process.execPath,['workers/dynamic-app-host/build-apps.mjs']);
 run(process.execPath,['workers/dynamic-app-host/build-apps.mjs','--check']);
+run(process.execPath,['workers/dynamic-app-host/build-apps.mjs','--smoke']);
 run(process.execPath,['--experimental-strip-types','--test','apps/assistant-lite/query.test.mjs','apps/assistant-lite/handler.test.mjs','apps/assistant-lite/relations.test.mjs','workers/dynamic-app-host/contract.test.mjs','workers/dynamic-app-host/release-contract.test.mjs','workers/dynamic-app-host/backend.test.mjs','workers/dynamic-app-host/app-contract.test.mjs']);
 run(process.execPath,['workers/dynamic-app-host/runtime-smoke.mjs','ordinary']);
 wr(['deploy','--dry-run']);

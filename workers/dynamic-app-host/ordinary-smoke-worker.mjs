@@ -1,9 +1,7 @@
 // Synthetic multi-app test exercising real DO RPC and the same Host.
 import {AppRunner as Runner,AppInstance as Instance} from './worker.mjs';
-import {registry} from './registry.generated.mjs';
+import {registry as apps} from './registry.smoke.generated.mjs';
 import {createHost} from './ordinary-host.mjs';
-const testApp={manifest:{appId:'synthetic-counter',mount:'/counter/',models:{},relations:false},assets:{'/index.html':'Counter'},version:'synthetic-v1',async execute(input,ctx){if(input.path!=='/api/count'||input.method!=='POST')return new Response(null,{status:405});const n=(ctx.storage.get('count')??0)+1;ctx.storage.put('count',n);const denied=await ctx.lifespace.request('/models/task/records/query',{method:'POST',body:'{}'});return Response.json({data:{n,denied:denied.status}})}};
-const apps={...registry,'synthetic-counter':testApp};
 export class AppRunner extends Runner{get apps(){return apps}}
 export class AppInstance extends Instance{get apps(){return apps}}
 const auth=async req=>({userId:req.headers.get('X-Synthetic-User')??'usr_example',spaceId:'spc_example',person:'per_example',base:'/api/v1/spaces/spc_example',call:async(path,init)=>{if(path.endsWith('/models/task/records/query'))return Response.json({data:{items:[{id:'tsk_example',name:'Synthetic task',version:1,status:'pending',assigneePersonIds:['per_example']}],nextCursor:null}});return new Response(null,{status:403})}});
