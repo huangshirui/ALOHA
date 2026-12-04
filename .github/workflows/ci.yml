@@ -55,6 +55,9 @@ jobs:
           node workers/dynamic-app-host/runtime-smoke.mjs facet
       - name: Install Health browser test runtime
         run: npm exec -w @aloha/health -- playwright install --with-deps chromium
+      - name: Assistant Lite responsive Tab Bar browser regression (synthetic only)
+        if: github.ref == 'refs/heads/experiment/assistant-lite'
+        run: node apps/assistant-lite/tab-bar.browser.mjs
       - name: Health loading browser regression (synthetic data)
         run: npm run test:browser -w @aloha/health
       - name: Dry-run package Health Worker (when runtime exists)
