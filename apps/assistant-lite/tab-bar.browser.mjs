@@ -8,7 +8,7 @@ const browser=await chromium.launch({headless:true});
 try{
  for(const width of [390,820,1280]){
   const page=await browser.newPage({viewport:{width,height:844}});
-  const errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));
+  const errors=[],requests=[];page.on('pageerror',e=>errors.push(e.stack??e.message));
   await page.route('**/*',async route=>{
    const u=new URL(route.request().url());
    if(u.origin!=='https://example.com')return route.abort();
@@ -54,6 +54,12 @@ try{
   await page.getByRole('tab',{name:'今日',exact:true}).press('End');
   await page.locator('#panel-activity').getByText('Example activity',{exact:true}).waitFor();
   assert.equal(await page.getByRole('tab',{name:'活动',exact:true}).getAttribute('aria-selected'),'true');
+  await page.getByRole('tab',{name:'待办',exact:true}).click();
+  await page.locator('#panel-task').getByText('Example task 24',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'已完成',exact:true}).click();
+  await page.locator('#panel-task').getByRole('heading',{name:'已完成待办'}).waitFor();
+  await page.getByRole('button',{name:'刷新',exact:true}).click();
+  await page.locator('#panel-task').getByText('Example task 24',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('Lite Tab Bar passed at '+width+'px');
