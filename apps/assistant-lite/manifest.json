@@ -1,0 +1,22 @@
+{
+  "appId": "assistant-lite",
+  "mount": "/lite/",
+  "entry": "business.mjs",
+  "assets": {
+    "index.html": "public/index.html",
+    "app.js": "public/app.js",
+    "style.css": "public/style.css",
+    "tokens.css": "../../packages/design-tokens/tokens.css"
+  },
+  "models": {
+    "event": "write",
+    "task": "write",
+    "activity": "write",
+    "goal": "read",
+    "habit": "read",
+    "day_record": "read",
+    "anniversary": "read",
+    "wish": "read"
+  },
+  "relations": true
+}
