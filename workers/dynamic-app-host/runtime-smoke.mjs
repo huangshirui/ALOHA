@@ -18,7 +18,7 @@ try{
  if(!ready)throw Error('Local runtime unavailable');
  const response=await fetch(url+'/run',{method:'POST',signal:AbortSignal.timeout(45000)});
  const result=await response.json();if(!response.ok||result.ok!==true)throw Error('Facet smoke failed: '+JSON.stringify(result));
- console.log(mode==='facet'?'Facet load, RPC, blocked egress, version switch, preserved SQLite, scope isolation and disable passed in local workerd':'Ordinary DO: code rejection, RPC, dynamic asset publish, rollback, preserved SQLite, scope isolation and disable passed in local workerd');
+ console.log(mode==='facet'?'Facet load, RPC, blocked egress, version switch, preserved SQLite, scope isolation and disable passed in local workerd':'Ordinary DO: compiled multi-app registry, automatic activation, real Lite business RPC, private storage isolation and denied capability passed in local workerd');
 } catch(e){console.error(output);throw e}
 finally{
  if(child.pid){

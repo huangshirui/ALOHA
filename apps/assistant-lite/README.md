@@ -33,3 +33,6 @@ Retirement: remove temporary route and Access audience, revoke/remove the Worker
 Ordinary DO Dynamic Application Host first; independent Worker remains comparison only and is not released. Shared generated app-logic.mjs and facet wrapper support both adapters. See ../../workers/dynamic-app-host/README.md for package compatibility and release gates.
 
 The current release uses only the ordinary DO Host, not the historical independent Worker steps above. Reuse the shared ALOHA Access audience, do not revoke it when retiring Lite. Add/remove only exact Lite routes and scoped credentials/configuration.
+
+## Minimal reusable ordinary Host
+`manifest.json` and `business.mjs` are the current application contract; handler.mjs is the retained independent Worker comparison. The Host build discovers reviewed manifests, compiles the app and activates the release on first authenticated access. Do not use the old independent/Facet release instructions for this runtime. See ../../workers/dynamic-app-host/README.md.

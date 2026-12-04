@@ -19,7 +19,9 @@ if(run('git',['branch','--show-current'],root,true)!=='experiment/assistant-lite
 if(run('git',['status','--porcelain','--untracked-files=normal'],root,true))throw Error('Clean worktree required');
 const config=JSON.parse(readFileSync(new URL('./wrangler.jsonc',import.meta.url),'utf8'));assertConfig(config);
 run(npm,['run','check']);
-run(process.execPath,['--experimental-strip-types','--test','apps/assistant-lite/query.test.mjs','apps/assistant-lite/handler.test.mjs','apps/assistant-lite/relations.test.mjs','workers/dynamic-app-host/contract.test.mjs','workers/dynamic-app-host/release-contract.test.mjs','workers/dynamic-app-host/backend.test.mjs']);
+run(process.execPath,['workers/dynamic-app-host/build-apps.mjs']);
+run(process.execPath,['workers/dynamic-app-host/build-apps.mjs','--check']);
+run(process.execPath,['--experimental-strip-types','--test','apps/assistant-lite/query.test.mjs','apps/assistant-lite/handler.test.mjs','apps/assistant-lite/relations.test.mjs','workers/dynamic-app-host/contract.test.mjs','workers/dynamic-app-host/release-contract.test.mjs','workers/dynamic-app-host/backend.test.mjs','workers/dynamic-app-host/app-contract.test.mjs']);
 run(process.execPath,['workers/dynamic-app-host/runtime-smoke.mjs','ordinary']);
 wr(['deploy','--dry-run']);
 if(mode==='--check'){console.log('All local checks passed; no deployment');process.exit(0)}
@@ -48,4 +50,4 @@ const phrase=mode==='--init'?'INIT_ALOHA_DYNAMIC_APP_HOST':'DEPLOY_ALOHA_DYNAMIC
 const answer=await rl.question('Verify the reviewed CI commit and intended account. Type '+phrase+': ');rl.close();
 if(answer!==phrase)throw Error('Release not confirmed');
 wr(['deploy']);
-console.log('Only dynamic app host deployed; public route activation and application package publication are separate.');
+console.log('Only dynamic app host deployed; route activation is separate. Reviewed compiled application release activates on first authenticated access.');

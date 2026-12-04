@@ -41,6 +41,8 @@ jobs:
         run: |
           node --experimental-strip-types --test workers/dynamic-app-host/*.test.mjs
           node workers/dynamic-app-host/pack.mjs /tmp/assistant-lite.json
+          node workers/dynamic-app-host/build-apps.mjs
+          node workers/dynamic-app-host/build-apps.mjs --check
           cd workers/dynamic-app-host
           npx --no-install wrangler deploy --dry-run --outdir ../../.dynamic-app-host-dry-run
           npx --no-install wrangler deploy --config facet.wrangler.jsonc --dry-run --outdir ../../.dynamic-app-facet-dry-run
