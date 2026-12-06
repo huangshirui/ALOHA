@@ -16,9 +16,9 @@ type Region={data:Projection|null;loading:boolean;error:string}
 const initial=():Region=>({data:null,loading:false,error:''})
 const regions=reactive({plans:initial(),tasks:initial(),documents:initial()})
 const kinds:RegimenWorkKind[]=['plans','tasks','documents']
-type Filter='pending'|'completed'|'cancelled'|'all'
+type Filter='pending'|'completed'|'cancelled'|'expired'|'all'
 const taskFilter=ref<Filter>(props.cache.get<Filter>([...props.cachePrefix,'task-filter'])?.data??'pending')
-const taskFilters:{value:Filter;label:string}[]=[{value:'pending',label:'待完成'},{value:'completed',label:'已完成'},{value:'cancelled',label:'已取消'},{value:'all',label:'全部'}]
+const taskFilters:{value:Filter;label:string}[]=[{value:'pending',label:'待完成'},{value:'completed',label:'已完成'},{value:'cancelled',label:'已取消'},{value:'expired',label:'已失效'},{value:'all',label:'全部'}]
 const plans=computed(()=>(regions.plans.data?.items??[]) as RegimenPlan[])
 const tasks=computed(()=>(regions.tasks.data?.items??[]) as RegimenTask[])
 const documents=computed(()=>((regions.documents.data?.items??[]) as RegimenDocument[]).filter(row=>row.documentId!==props.sourceId))
@@ -76,13 +76,13 @@ const today=()=>{
 const sheet=ref<''|'work'|'documents'>('')
 type WorkMode='once'|'calendar'|'after_completion'
 const editing=ref<RegimenTask|RegimenPlan|null>(null)
-const draft=reactive({name:'',description:'',date:today(),endDate:'',mode:'once' as WorkMode,frequency:'daily',interval:1})
+const draft=reactive({name:'',description:'',date:today(),endDate:'',mode:'once' as WorkMode,frequency:'daily',interval:1,expireMissed:false})
 const frequencyOptions=computed(()=>draft.mode==='after_completion'?
   [['day','天'],['week','周'],['month','月'],['year','年']]:[['daily','天'],['weekly','周'],['monthly','月'],['yearly','年']])
 function changeMode(){draft.frequency=draft.mode==='after_completion'?'day':'daily'}
 function openWork(kind:'tasks'|'plans',row?:RegimenTask|RegimenPlan){
   editing.value=row??null;mutationError.value=''
-  Object.assign(draft,{name:row?.name??'',description:row?.description??'',date:row&&'dueDate' in row?row.dueDate??today():row&&'firstDueDate' in row?row.firstDueDate:today(),endDate:row&&'firstDueDate' in row?row.endDate??'':'',mode:kind==='plans'?'calendar':'once',frequency:'daily',interval:1})
+  Object.assign(draft,{name:row?.name??'',description:row?.description??'',date:row&&'dueDate' in row?row.dueDate??today():row&&'firstDueDate' in row?row.firstDueDate:today(),endDate:row&&'firstDueDate' in row?row.endDate??'':'',mode:kind==='plans'?'calendar':'once',frequency:'daily',interval:1,expireMissed:false})
   if(row&&'recurrence' in row){
     const r=row.recurrence
     if(r.mode==='after_completion'&&r.interval&&typeof r.interval==='object'){
@@ -142,9 +142,9 @@ async function mutate(kind:RegimenWorkKind,op:()=>Promise<unknown>,finish?:()=>v
 async function saveWork(){
   const kind=draft.mode==='once'?'tasks':'plans'
   const row=editing.value
-  if(kind==='plans'&&!row&&draft.date<today()&&!window.confirm('首次执行日期早于今天，平台会补建过去的任务。确定使用这个日期吗？'))return
+  if(kind==='plans'&&!row&&draft.date<today()&&!window.confirm('首次执行日期早于今天，平台可能按策略生成仍有效的任务。确定使用这个日期吗？'))return
   if(kind==='plans'&&row&&!window.confirm('修改重复规则或首次日期可能替换尚未完成的未来任务。确定保存吗？'))return
-  const fields={name:draft.name,description:draft.description||null,...(kind==='tasks'?{dueDate:draft.date}:{firstDueDate:draft.date,endDate:draft.endDate||null,mode:draft.mode,frequency:draft.frequency,interval:draft.interval})}
+  const fields={name:draft.name,description:draft.description||null,...(kind==='tasks'?{dueDate:draft.date}:{firstDueDate:draft.date,endDate:draft.endDate||null,mode:draft.mode,frequency:draft.frequency,interval:draft.interval,...(!row&&draft.mode==='calendar'?{expireMissed:draft.expireMissed}:{})})}
   await mutate(kind,()=>row?editRegimenWork(props.spaceId,props.regimenId,kind,row.id,{...fields,version:row.version}):
     createRegimenWork(props.spaceId,props.regimenId,kind,fields),()=>{sheet.value=''})
 }
@@ -166,7 +166,7 @@ const schedule=(row:RegimenPlan)=>{
   return r.mode==='calendar'?'每 '+String(r.interval??1)+' '+(units[String(r.frequency)]??String(r.frequency)):'重复计划'
 }
 const planLabel=(status:RegimenPlan['status'])=>({active:'启用',paused:'暂停',retired:'已停止'}[status])
-const taskLabel=(status:RegimenTask['status'])=>({pending:'待完成',completed:'已完成',cancelled:'已取消'}[status])
+const taskLabel=(status:RegimenTask['status'])=>({pending:'待完成',completed:'已完成',cancelled:'已取消',expired:'已失效'}[status])
 const pickerRows=ref<HealthRecord[]>([]),pickerSelected=ref<string[]>([]),pickerSearch=ref(''),pickerCursor=ref<string|null>(null),pickerLoading=ref(false),pickerError=ref('')
 let pickerController:AbortController|undefined
 async function searchDocs(more=false){
@@ -229,12 +229,12 @@ function removeDoc(row:RegimenDocument){
       <p v-if="regions.tasks.data&&!tasks.length&&!regions.tasks.error" class="empty-inline">当前筛选下没有待办。</p>
       <div v-for="row in tasks" :key="row.id" class="regimen-work-row">
         <ListChecks :size="18" class="subtle-icon"/>
-        <div class="row-main"><b>{{ row.name }}</b><small>{{ row.dueDate||'未设日期' }} · {{ taskLabel(row.status) }}</small><small v-if="row.description">{{ row.description }}</small></div>
+        <div class="row-main"><b>{{ row.name }}</b><small>{{ row.dueDate||'未设日期' }} · {{ taskLabel(row.status) }}</small><small v-if="row.expiresOn">最后有效日期 {{ row.expiresOn }}</small><small v-if="row.description">{{ row.description }}</small></div>
         <div class="regimen-work-actions">
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'complete')">完成</button>
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="openWork('tasks',row)">修改</button>
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'cancel')">取消</button>
-          <button v-else type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'reopen')">重新打开</button>
+          <button v-if="row.status==='completed'||row.status==='cancelled'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'reopen')">重新打开</button>
         </div>
       </div>
       <button v-if="regions.tasks.data?.cursor" class="quiet-button" type="button" :disabled="regions.tasks.loading||busy" @click="load('tasks',true)">加载更多</button>
@@ -262,7 +262,8 @@ function removeDoc(row:RegimenDocument){
             <label>{{ draft.mode==='once'?'截止日期':'首次执行日期' }}<input v-model="draft.date" required type="date"/></label>
             <div v-if="draft.mode!=='once'" class="form-two"><label>间隔<input v-model.number="draft.interval" required type="number" min="1" max="10000" step="1"/></label><label>单位<select v-model="draft.frequency"><option v-for="[value,label] in frequencyOptions" :key="value" :value="value">{{ label }}</option></select></label></div>
             <label v-if="draft.mode!=='once'">结束日期<input v-model="draft.endDate" type="date"/></label>
-            <p v-if="draft.mode!=='once'&&draft.date<today()" class="helper-copy">首次日期早于今天，可能生成已逾期任务。</p>
+            <label v-if="!editing&&draft.mode==='calendar'" class="checkbox-line"><input v-model="draft.expireMissed" type="checkbox"/>错过截止日后，本次提醒自动失效（如按期服药、康复训练）</label>
+            <p v-if="draft.mode!=='once'&&draft.date<today()" class="helper-copy">首次日期早于今天，平台按周期策略生成仍有效的任务。</p>
             <p v-if="mutationError" class="form-error" role="alert">{{ mutationError }}</p>
             <button class="primary-button" type="submit" :disabled="busy">{{ busy?'保存中…':'保存' }}</button>
           </form>
