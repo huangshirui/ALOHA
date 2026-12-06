@@ -14,10 +14,10 @@ function params(model,cursor){const p=new URLSearchParams();if(model==='event'){
 function formatWhen(w){if(!w)return '时间未知';return w.kind==='date'?w.start+(addDays(w.endExclusive,-1)===w.start?' 全天':' 至 '+addDays(w.endExclusive,-1)):new Date(w.start).toLocaleString('zh-CN',{dateStyle:'short',timeStyle:'short'})+' – '+new Date(w.endExclusive).toLocaleString('zh-CN',{dateStyle:'short',timeStyle:'short'})}
 function row(model,x){
  const r=el('div');r.className='record';const content=el('div');
- const detail=model==='event'?formatWhen(x.when):model==='activity'?[x.startDate&&'开始 '+x.startDate,x.endDate&&'结束 '+x.endDate,activityLabels[x.status]].filter(Boolean).join(' · '):x.dueDate??'无截止日';
+ const detail=model==='event'?formatWhen(x.when):model==='activity'?[x.startDate&&'开始 '+x.startDate,x.endDate&&'结束 '+x.endDate,activityLabels[x.status]].filter(Boolean).join(' · '):[x.dueDate??'无截止日',x.status==='expired'?'已失效':x.status==='cancelled'?'已取消':'',x.expiresOn&&'最后有效日期 '+x.expiresOn].filter(Boolean).join(' · ');
  content.append(el('strong',model==='event'?x.summary:x.name),el('p',detail));if(x.description)content.append(el('p',x.description));
  const controls=el('div');controls.className='record-actions';if(model==='activity')controls.append(button('详情',()=>openActivity(x),true));controls.append(button('编辑',()=>openEditor(model,x)));
- const actions=model==='activity'?(activityActions[x.status]??[]):model==='task'?[[x.status==='completed'?'reopen':'complete',x.status==='completed'?'重开':'完成']]:[];
+ const actions=model==='activity'?(activityActions[x.status]??[]):model==='task'?(x.status==='pending'?[['complete','完成']]:x.status==='completed'?[['reopen','重开']]:[]):[];
  if(actions.length){
    const run=async(action,label)=>{if(action==='cancel'&&!confirm('确认取消此活动？'))return;for(const b of controls.querySelectorAll('button,select'))b.disabled=true;try{await api(model+'/'+x.id+'/'+action,'POST',{version:x.version});await load()}catch(e){$('notice').textContent=e.message;for(const b of controls.querySelectorAll('button,select'))b.disabled=false}};
    if(actions.length===1){const [action,label]=actions[0];controls.append(button(label,()=>run(action,label)))}
@@ -56,7 +56,7 @@ const relatedLabels={event:'日程',task:'待办',activity:'活动',goal:'目标
 const activityDialog=$('activity-detail');
 activityDialog.addEventListener('close',()=>{detail=null;detailGeneration++});
 function openActivity(x){detail=x;activityDialog.showModal();refreshActivity()}
-function relationText(x){return (relatedLabels[x.modelKey]??x.modelKey)+' · '+x.name+(x.detail?' · '+x.detail:'')+(x.status?' · '+(activityLabels[x.status]??({pending:'待完成',active:'进行中',completed:'已完成',cancelled:'已取消'}[x.status]??x.status)):'')}
+function relationText(x){return (relatedLabels[x.modelKey]??x.modelKey)+' · '+x.name+(x.detail?' · '+x.detail:'')+(x.status?' · '+(activityLabels[x.status]??({pending:'待完成',active:'进行中',completed:'已完成',cancelled:'已取消',expired:'已失效'}[x.status]??x.status)):'')}
 async function refreshActivity(){
  if(!detail||!activityDialog.open)return;
  const activity=detail,g=++detailGeneration,root=$('detail-body');root.replaceChildren();
