@@ -35,6 +35,7 @@ export async function executeAuthorized(req,scope){
     const row=(await payload(current))?.data;
     if(!obj(row)||row.id!==id||!Array.isArray(row[ownField(model)])||!row[ownField(model)].includes(person))return fail('forbidden',403);
     if(!Number.isSafeInteger(body?.version)||row.version!==body.version)return fail('conflict',409);
+    if(model==='task'&&action&&row.status==='expired')return fail('conflict',409);
   }
   let input;
   try{
@@ -47,7 +48,7 @@ export async function executeAuthorized(req,scope){
   if(!obj(row)||!isId(row.id))return fail('invalid_core_response',502);
   return json({data:project(model,row)},result.status);
 }
-function project(model,x){return {id:x.id,version:x.version,status:x.status,description:x.description??null,...(model==='event'?{summary:x.summary,when:x.when}:model==='activity'?{name:x.name,startDate:x.startDate??null,endDate:x.endDate??null}:{name:x.name,dueDate:x.dueDate??null})}}
+function project(model,x){return {id:x.id,version:x.version,status:x.status,description:x.description??null,...(model==='event'?{summary:x.summary,when:x.when}:model==='activity'?{name:x.name,startDate:x.startDate??null,endDate:x.endDate??null}:{name:x.name,dueDate:x.dueDate??null,...(typeof x.expiresOn==='string'?{expiresOn:x.expiresOn}:{})})}}
 
 // App entrypoint: business policy and presentation only. No credentials, network or deployment.
 export async function execute(input,ctx){
