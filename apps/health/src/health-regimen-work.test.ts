@@ -34,6 +34,23 @@ describe('Regimen work contract (synthetic)',()=>{
     expect(()=>buildReminderRule('calendar','hourly',1,'2026-12-07')).toThrow()
     expect(()=>buildReminderRule('calendar','daily',0,'2026-12-07')).toThrow()
   })
+  it('filters expired Tasks and uses scenario-specific calendar reminder policies only on create',()=>{
+    expect(workQuery('tasks','rec_regimen',new URLSearchParams({status:'expired'})).filter).toMatchObject({and:[{field:'subject'},{field:'status',op:'eq',value:'expired'}]})
+    const plan={name:'Synthetic exercise',firstDueDate:'2026-12-10',mode:'calendar',frequency:'daily',interval:1}
+    expect(workWrite('plans','rec_regimen','per_self',{...plan,expireMissed:true},false)).toMatchObject({generateAheadDays:0,expireAfterDays:0,allowAccumulation:false})
+    for(const input of [plan,{...plan,expireMissed:false},{...plan,mode:'after_completion',frequency:'day'}]){
+      const result=workWrite('plans','rec_regimen','per_self',input,false)
+      expect(result).not.toHaveProperty('expireAfterDays')
+      expect(result).not.toHaveProperty('generateAheadDays')
+      expect(result).not.toHaveProperty('allowAccumulation')
+    }
+    const edited=workWrite('plans','rec_regimen','per_self',{...plan,version:2},true)
+    for(const key of ['generateAheadDays','expireAfterDays','allowAccumulation'])expect(edited).not.toHaveProperty(key)
+    expect(()=>workWrite('plans','rec_regimen','per_self',{...plan,version:2,expireMissed:true},true)).toThrow()
+    expect(()=>workWrite('plans','rec_regimen','per_self',{...plan,mode:'after_completion',frequency:'day',expireMissed:true},false)).toThrow()
+    expect(()=>workWrite('plans','rec_regimen','per_self',{...plan,expireMissed:'yes'},false)).toThrow()
+    expect(()=>workWrite('plans','rec_regimen','per_self',{...plan,allowAccumulation:true},false)).toThrow()
+  })
   it('requires a version for mutation and never allows changing the linked object',()=>{
     expect(()=>workWrite('plans','rec_regimen','per_self',{version:2,status:'retired'},true)).toThrow()
     expect(workWrite('plans','rec_regimen','per_self',{version:2},true,'retire')).toEqual({version:2})
