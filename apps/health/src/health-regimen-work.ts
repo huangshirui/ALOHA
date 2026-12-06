@@ -15,7 +15,7 @@ export function regimenWorkRoute(path:string,method:string):RegimenWorkRoute|nul
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x)
 const date=(x:unknown):x is string=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&
   Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x
-const statusValues=['pending','completed','cancelled']
+const statusValues=['pending','completed','cancelled','expired']
 const planStatuses=['active','paused','retired']
 export const ownedWork=(v:unknown,recordId:string):v is Record<string,unknown>=>object(v)&&typeof v.id==='string'&&
   Number.isInteger(v.version)&&object(v.subject)&&v.subject.kind==='record'&&
@@ -53,15 +53,19 @@ export function workWrite(kind:'tasks'|'plans',recordId:string,personId:string,r
     if(Object.keys(raw).some(k=>k!=='version'))throw Error('invalid action fields')
     return {version:raw.version}
   }
-  const allowed=['name','description',...(kind==='tasks'?['dueDate']:['firstDueDate','endDate','mode','frequency','interval']),...(patch?['version']:[])]
+  const allowed=['name','description',...(kind==='tasks'?['dueDate']:['firstDueDate','endDate','mode','frequency','interval',...(!patch?['expireMissed']:[])]),...(patch?['version']:[])]
   if(Object.keys(raw).some(k=>!allowed.includes(k)))throw Error('unexpected fields')
   if(typeof raw.name!=='string'||!raw.name.trim()||raw.name.length>100)throw Error('invalid name')
   if(raw.description!=null&&(typeof raw.description!=='string'||raw.description.length>5000))throw Error('invalid description')
+  if(raw.expireMissed!==undefined&&(typeof raw.expireMissed!=='boolean'||kind!=='plans'||patch||raw.mode!=='calendar'))throw Error('invalid missed reminder policy')
   const fields={name:raw.name.trim(),description:raw.description||null}
   const schedule=kind==='tasks'?(()=>{if(!date(raw.dueDate))throw Error('invalid date');return {dueDate:raw.dueDate}})():
     (()=>{if(!date(raw.firstDueDate)||raw.endDate!=null&&(!date(raw.endDate)||raw.endDate<raw.firstDueDate))throw Error('invalid dates')
       return {firstDueDate:raw.firstDueDate,endDate:raw.endDate??null,recurrence:buildReminderRule(raw.mode,raw.frequency,raw.interval,raw.firstDueDate)}})()
-  return {...fields,...schedule,...(patch?{version:raw.version}:{subject:regimenSubject(recordId),assigneePersonIds:[personId]})}
+  // Preset only for explicitly selected time-bound calendar reminders. Omit
+  // policies on edits so independently configured plans retain their settings.
+  const policy=raw.expireMissed===true?{generateAheadDays:0,expireAfterDays:0,allowAccumulation:false}:{}
+  return {...fields,...schedule,...policy,...(patch?{version:raw.version}:{subject:regimenSubject(recordId),assigneePersonIds:[personId]})}
 }
 
 /** Optional app-side lifecycle coordination; no automatic cross-model cascade. */
