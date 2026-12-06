@@ -166,7 +166,7 @@ const schedule=(row:RegimenPlan)=>{
   return r.mode==='calendar'?'每 '+String(r.interval??1)+' '+(units[String(r.frequency)]??String(r.frequency)):'重复计划'
 }
 const planLabel=(status:RegimenPlan['status'])=>({active:'启用',paused:'暂停',retired:'已停止'}[status])
-const taskLabel=(status:RegimenTask['status'])=>({pending:'待完成',completed:'已完成',cancelled:'已取消'}[status])
+const taskLabel=(status:RegimenTask['status'])=>({pending:'待完成',completed:'已完成',cancelled:'已取消',expired:'已失效'}[status])
 const pickerRows=ref<HealthRecord[]>([]),pickerSelected=ref<string[]>([]),pickerSearch=ref(''),pickerCursor=ref<string|null>(null),pickerLoading=ref(false),pickerError=ref('')
 let pickerController:AbortController|undefined
 async function searchDocs(more=false){
@@ -229,12 +229,12 @@ function removeDoc(row:RegimenDocument){
       <p v-if="regions.tasks.data&&!tasks.length&&!regions.tasks.error" class="empty-inline">当前筛选下没有待办。</p>
       <div v-for="row in tasks" :key="row.id" class="regimen-work-row">
         <ListChecks :size="18" class="subtle-icon"/>
-        <div class="row-main"><b>{{ row.name }}</b><small>{{ row.dueDate||'未设日期' }} · {{ taskLabel(row.status) }}</small><small v-if="row.description">{{ row.description }}</small></div>
+        <div class="row-main"><b>{{ row.name }}</b><small>{{ row.dueDate||'未设日期' }} · {{ taskLabel(row.status) }}<template v-if="row.expiresOn"> · 最后有效日期 {{ row.expiresOn }}</template></small><small v-if="row.description">{{ row.description }}</small></div>
         <div class="regimen-work-actions">
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'complete')">完成</button>
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="openWork('tasks',row)">修改</button>
           <button v-if="row.status==='pending'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'cancel')">取消</button>
-          <button v-else type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'reopen')">重新打开</button>
+          <button v-else-if="row.status==='completed'||row.status==='cancelled'" type="button" class="inline-link" :disabled="busy" @click="taskAction(row,'reopen')">重新打开</button>
         </div>
       </div>
       <button v-if="regions.tasks.data?.cursor" class="quiet-button" type="button" :disabled="regions.tasks.loading||busy" @click="load('tasks',true)">加载更多</button>

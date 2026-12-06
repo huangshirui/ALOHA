@@ -6,7 +6,7 @@ describe('Regimen work contract (synthetic)',()=>{
     expect(regimenWorkRoute(root+'/tasks','GET')).toMatchObject({collection:'tasks',recordId:'rec_regimen'})
     expect(regimenWorkRoute(root+'/plans/rec_plan','PATCH')).toMatchObject({collection:'plans',itemId:'rec_plan'})
     expect(regimenWorkRoute(root+'/tasks/rec_task/actions/complete','POST')).toMatchObject({action:'complete'})
-    for(const path of ['/tasks/rec_task/actions/skip-occurrence','/plans/rec_plan/actions/complete','/documents/rec_target','/models/task','/tasks/rec_task']){
+    for(const path of ['/tasks/rec_task/actions/expire','/tasks/rec_task/actions/skip-occurrence','/plans/rec_plan/actions/complete','/documents/rec_target','/models/task','/tasks/rec_task']){
       expect(regimenWorkRoute(root+path,'POST')).toBeNull()
     }
   })

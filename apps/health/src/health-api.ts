@@ -242,7 +242,7 @@ export async function downloadHealthDocument(spaceId:string,recordId:string):Pro
 
 /** Regimen-scoped work: the BFF derives subject and own Person, never the client. */
 export type RegimenTask={id:string;version:number;name:string;description?:string|null;dueDate:string|null;
-  status:'pending'|'completed'|'cancelled';completedAt?:string|null;recurrenceOccurrenceId?:string|null}
+  status:'pending'|'completed'|'cancelled'|'expired';expiresOn?:string|null;completedAt?:string|null;recurrenceOccurrenceId?:string|null}
 export type RegimenPlan={id:string;version:number;name:string;description?:string|null;firstDueDate:string;endDate?:string|null;
   status:'active'|'paused'|'retired';recurrence:Record<string,unknown>}
 export type RegimenDocument={id:string;documentId:string;title:string;issuedDate?:string|null}
