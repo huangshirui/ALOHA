@@ -30,7 +30,7 @@ export function query(model,person,params){
 }
 export function recordInput(model,body,person,editing=false){
   if(!['event','task','activity'].includes(model)||!body||typeof body!=='object'||Array.isArray(body))throw Error('body');
-  const allowed=model==='event'?['summary','description','when']:model==='activity'?['name','description','startDate','endDate']:['name','description','dueDate'];
+  const allowed=model==='event'?['summary','description','when','location']:model==='activity'?['name','description','startDate','endDate']:['name','description','dueDate'];
   if(editing)allowed.push('version');
   if(Object.keys(body).some(k=>!allowed.includes(k)))throw Error('field');
   const key=model==='event'?'summary':'name',name=body[key];
@@ -44,6 +44,8 @@ export function recordInput(model,body,person,editing=false){
     const valid=w.kind==='date'?isDate:w.kind==='instant'?instant:()=>false;
     if(!valid(w.start)||!valid(w.endExclusive)||w.start>=w.endExclusive)throw Error('when');
     out.when=w;
+    // Omitted on PATCH preserves an existing Location; explicit null clears it.
+    if(Object.hasOwn(body,'location'))out.location=locationInput(body.location);
   }else if(model==='activity'){
     const start=body.startDate??null,end=body.endDate??null;
     if((start!==null&&!isDate(start))||(end!==null&&!isDate(end))||(start&&end&&start>end))throw Error('activity dates');
@@ -54,5 +56,19 @@ export function recordInput(model,body,person,editing=false){
   }
   if(editing){if(!Number.isSafeInteger(body.version)||body.version<1)throw Error('version');out.version=body.version;}
   else out[ownField(model)]=[person];
+  return out;
+}
+
+function locationInput(value){
+  if(value===null)return null;
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['name','address','coordinates'].includes(k)))throw Error('location');
+  const string=(v,max)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>max)throw Error('location');return v.trim()};
+  const out={name:string(value.name,500)};
+  if(Object.hasOwn(value,'address'))out.address=string(value.address,1000);
+  if(Object.hasOwn(value,'coordinates')){
+    const c=value.coordinates;
+    if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).length!==2||!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude)||Math.abs(c.latitude)>90||Math.abs(c.longitude)>180)throw Error('location coordinates');
+    out.coordinates={latitude:c.latitude,longitude:c.longitude};
+  }
   return out;
 }
