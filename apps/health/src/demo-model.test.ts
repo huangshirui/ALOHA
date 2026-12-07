@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildObservationValue, makeEmpty, observationValue, seedDemo,
-  validateConcern, validateObservation, validateRegimen, validateEventTime,
+  validateConcern, validateObservation, validateRegimen, validateEventTime, formatEventRange,
 } from './demo-model'
 
 describe('健康原型：第一批模型的基础验证', () => {
@@ -52,6 +52,16 @@ describe('健康原型：第一批模型的基础验证', () => {
     expect(validateEventTime('09:00','')).not.toBeNull()
     expect(validateEventTime('15:00','14:00')).not.toBeNull()
     expect(validateEventTime('09:00','10:30')).toBeNull()
+    expect(validateEventTime('','','2026-06-10','2026-06-09')).not.toBeNull()
+    expect(validateEventTime('','','2026-06-10','2026-06-12')).toBeNull()
+    expect(validateEventTime('23:00','01:00','2026-06-10','2026-06-11')).toBeNull()
+    expect(validateEventTime('23:00','01:00','2026-06-10','')).not.toBeNull()
+    expect(makeEmpty('event','2026-06-10')).toMatchObject({date:'2026-06-10',endDate:''})
+  })
+  it('健康事件展示单日和跨日日期区间', () => {
+    expect(formatEventRange({date:'2026-06-10',timeStart:'',timeEnd:''})).toBe('2026.06.10')
+    expect(formatEventRange({date:'2026-06-10',endDate:'2026-06-12',timeStart:'',timeEnd:''})).toBe('2026.06.10 — 2026.06.12')
+    expect(formatEventRange({date:'2026-06-10',endDate:'2026-06-11',timeStart:'23:00',timeEnd:'01:00'})).toBe('2026.06.10 23:00 — 2026.06.11 01:00')
   })
   it('健康方案只验证生效区间，不包含任务周期字段', () => {
     expect(validateRegimen('','')).toBeNull()

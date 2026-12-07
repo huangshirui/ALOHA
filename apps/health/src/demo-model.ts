@@ -48,7 +48,8 @@ export interface Observation extends SharedRecord {
 export interface HealthEvent extends SharedRecord {
   eventType: string
   summary: string
-  date: string // UI demo; canonical HealthEvent.when is temporal_range
+  date: string // start date; canonical HealthEvent.when is temporal_range
+  endDate?: string // inclusive UI end date; blank/absent means same day
   timeStart: string // optional start time; blank means date-only
   timeEnd: string // optional end time; blank means date-only
   location: string // UI demo; canonical HealthEvent.location is a structured location
@@ -135,11 +136,24 @@ export function validatePeriod(start: string, end: string): string | null {
   if (start && end && end < start) return '结束日期不能早于开始日期'
   return null
 }
-export function validateEventTime(start: string, end: string): string | null {
+export function validateEventTime(start: string, end: string, date = '', endDate = ''): string | null {
+  const lastDate = endDate || date
+  if (validatePeriod(date, lastDate)) return '结束日期不能早于开始日期'
   if (!start && !end) return null
   if (!start || !end) return '如需记录具体时间，请填写开始和结束时间'
-  if (end <= start) return '结束时间必须晚于开始时间'
+  if (lastDate === date && end <= start) return '结束时间必须晚于开始时间'
   return null
+}
+
+export function formatEventRange(event: Pick<HealthEvent,'date'|'endDate'|'timeStart'|'timeEnd'>): string {
+  const dateLabel = (date: string) => date.replace(/-/g,'.')
+  const endDate = event.endDate || event.date
+  const start = dateLabel(event.date)
+  if (endDate !== event.date) {
+    return start + (event.timeStart ? ' ' + event.timeStart : '') + ' — ' +
+      dateLabel(endDate) + (event.timeEnd ? ' ' + event.timeEnd : '')
+  }
+  return start + (event.timeStart ? ' ' + event.timeStart + '—' + event.timeEnd : '')
 }
 export function validateRegimen(start: string, end: string): string | null {
   return validatePeriod(start, end)
@@ -159,7 +173,7 @@ export function makeEmpty(kind: HealthKind, date: string): Record<string, unknow
     case 'concern': return { name:'',summary:'',status:'active',onsetDate:'',resolvedDate:'',notes:'',concernIds:[] }
     case 'metric': return { name:'',valueType:'number',defaultUnit:'',referenceLow:'',referenceHigh:'',referenceSource:'' }
     case 'observation': return { metricId:'',observedDate:date,value:'',unit:'',referenceLow:'',referenceHigh:'',referenceSource:'',sourceDocumentId:'',notes:'',concernIds:[] }
-    case 'event': return { eventType:'visit',summary:'',date,timeStart:'',timeEnd:'',location:'',description:'',status:'active',concernIds:[] }
+    case 'event': return { eventType:'visit',summary:'',date,endDate:'',timeStart:'',timeEnd:'',location:'',description:'',status:'active',concernIds:[] }
     case 'document': return { title:'',documentType:'lab_report',issuedDate:date,issuerName:'',eventId:'',fileName:'',notes:'',concernIds:[] }
     case 'assessment': return { title:'',content:'',assessedDate:date,status:'final',sourceNote:'',notes:'',basisIds:[],concernIds:[] }
     case 'regimen': return { name:'',regimenType:'wellness',instructions:'',startDate:date,endDate:'',status:'active',sourceDocumentId:'',sourceNote:'',notes:'',concernIds:[] }
@@ -186,7 +200,7 @@ export function seedDemo(): DemoData {
       { id:'o-5',metricId:'m-1',observedDate:'2026-10-20',valueNumber:67.2,valueText:'',valueBoolean:null,unit:'kg',sourceDocumentId:'',notes:'',concernIds:[] },
     ],
     events: [
-      { id:'e-1',eventType:'examination',summary:'年度检查',date:'2026-10-16',timeStart:'',timeEnd:'',location:'演示健康中心',description:'留存检查资料，回顾整体情况。',status:'active',concernIds:['c-1'] },
+      { id:'e-1',eventType:'examination',summary:'年度检查',date:'2026-10-16',endDate:'',timeStart:'',timeEnd:'',location:'演示健康中心',description:'留存检查资料，回顾整体情况。',status:'active',concernIds:['c-1'] },
     ],
     documents: [
       { id:'d-1',title:'年度检查记录（示例）',documentType:'physical_exam',issuedDate:'2026-10-16',issuerName:'演示健康中心',eventId:'e-1',fileName:'sample-checkup.pdf',notes:'虚构示例，没有实际文件。',concernIds:['c-1'] },

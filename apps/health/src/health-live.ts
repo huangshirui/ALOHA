@@ -1,4 +1,5 @@
 import type { DemoData, HealthKind, HealthEvent, Observation } from './demo-model'
+import { validateEventTime } from './demo-model'
 import type { HealthModelKey, HealthRecord } from './health-api'
 
 /**
@@ -21,10 +22,10 @@ const numeric = (v: unknown) => v === '' || v === undefined || v === null ? null
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const withVersion = (r: HealthRecord) => ({ id:r.id, version:r.version })
-const dateOnly = (date: string): string => {
+const shiftDate = (date: string, days: number): string => {
   const d = new Date(date + 'T00:00:00.000Z')
-  if (Number.isNaN(d.getTime())) throw new Error('日期无效')
-  d.setUTCDate(d.getUTCDate() + 1)
+  if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0,10) !== date) throw new Error('日期无效')
+  d.setUTCDate(d.getUTCDate() + days)
   return d.toISOString().slice(0,10)
 }
 // Core Instant values are UTC instants. Display them in the viewer's local
@@ -61,8 +62,11 @@ export function decodeHealthRecord(kind: HealthKind, r: HealthRecord): DemoData[
       const instant = when.kind === 'instant'
       const localStart=instant?localDateAndTime(stamp):null
       const localEnd=instant?localDateAndTime(str(when.endExclusive)):null
+      const startDate = localStart?.date ?? stamp
+      // Date ranges are half-open in Core; the editor shows the inclusive last day.
+      const lastDate = localEnd?.date ?? shiftDate(str(when.endExclusive), -1)
       return { ...extra, eventType:str(r.eventType), summary:str(r.summary),
-        date:localStart?.date??stamp,
+        date:startDate, endDate:lastDate === startDate ? '' : lastDate,
         timeStart:localStart?.time??'', timeEnd:localEnd?.time??'',
         location:str(record(r.location).name), description:str(r.description), status:r.status as 'active'|'cancelled' }
     }
@@ -85,13 +89,15 @@ export function decodeHealthRecord(kind: HealthKind, r: HealthRecord): DemoData[
 
 
 function eventWhen(v: Record<string,unknown>) {
-  const date = str(v.date)
-  if (!v.timeStart && !v.timeEnd) return { kind:'date',start:date,endExclusive:dateOnly(date) }
-  if (!v.timeStart || !v.timeEnd) throw new Error('请填写完整的时间范围')
+  const date = shiftDate(str(v.date), 0)
+  const endDate = shiftDate(str(v.endDate) || date, 0)
+  const error = validateEventTime(str(v.timeStart), str(v.timeEnd), date, endDate)
+  if (error) throw new Error(error)
+  if (!v.timeStart && !v.timeEnd) return { kind:'date',start:date,endExclusive:shiftDate(endDate, 1) }
   // An absolute instant is required by LifeSpace. Explicit offset conversion
   // uses the browser local timezone; no naive local datetime is sent to Core.
   const start = new Date(date+'T'+v.timeStart+':00')
-  const end = new Date(date+'T'+v.timeEnd+':00')
+  const end = new Date(endDate+'T'+v.timeEnd+':00')
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start)
     throw new Error('健康事件时间范围无效')
   return { kind:'instant',start:start.toISOString(),endExclusive:end.toISOString() }
