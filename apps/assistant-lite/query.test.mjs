@@ -6,3 +6,15 @@ test('edit requires version and preserves assignee',()=>{assert.throws(()=>recor
 test('event uses exclusive end and rejects invalid dates',()=>{assert.throws(()=>recordInput('event',{summary:'Example',when:{kind:'date',start:'2026-02-30',endExclusive:'2026-03-01'}},'per_example'));assert.throws(()=>recordInput('event',{summary:'Example',when:{kind:'date',start:'2026-01-01',endExclusive:'2026-01-01'}},'per_example'))});
 test('Activity lists only own participants and filters explicit lifecycle',()=>{const q=query('activity','per_example',new URLSearchParams());assert.equal(q.filter.and[0].field,'attendeePersonIds');assert.equal(q.filter.and[0].value,'per_example');assert.deepEqual(q.filter.and[1].or.map(x=>x.value),['planned','active']);assert.equal(q.page.limit,30);assert.equal(query('activity','per_example',new URLSearchParams('status=completed')).filter.and[1].value,'completed');assert.throws(()=>query('activity','per_example',new URLSearchParams('status=pending')))});
 test('Activity optional inclusive dates and server-owned lifecycle',()=>{assert.deepEqual(recordInput('activity',{name:'Example',startDate:'2026-01-01',endDate:'2026-01-01'},'per_example'),{name:'Example',description:null,startDate:'2026-01-01',endDate:'2026-01-01',attendeePersonIds:['per_example']});assert.throws(()=>recordInput('activity',{name:'Example',startDate:'2026-01-02',endDate:'2026-01-01'},'per_example'));assert.throws(()=>recordInput('activity',{name:'Example',status:'planned'},'per_example'));assert.throws(()=>recordInput('activity',{name:'Example',attendeePersonIds:['per_other']},'per_example'));assert.equal(recordInput('activity',{name:'A'.repeat(150),version:2},'per_example',true).attendeePersonIds,undefined)});
+const eventInput={summary:'Example',when:{kind:'date',start:'2026-01-01',endExclusive:'2026-01-02'}};
+test('Event Location canonical name, address and coordinates; optional, clearable and preserved on unrelated edit',()=>{
+  const loc={name:' Example venue ',address:' Example address ',coordinates:{latitude:31,longitude:121}};
+  assert.deepEqual(recordInput('event',{...eventInput,location:loc},'per_example').location,{name:'Example venue',address:'Example address',coordinates:{latitude:31,longitude:121}});
+  assert.deepEqual(recordInput('event',{...eventInput,location:{name:'Example venue'}},'per_example').location,{name:'Example venue'});
+  assert.equal(recordInput('event',{...eventInput,location:null,version:2},'per_example',true).location,null);
+  assert.equal(Object.hasOwn(recordInput('event',{...eventInput,version:2},'per_example',true),'location'),false);
+});
+test('reject malformed Location and Location on other models',()=>{
+  for(const location of ['venue',{},[],{name:' '},{name:'a'.repeat(501)},{name:'Venue',address:' '},{name:'Venue',providerId:'external'},{name:'Venue',coordinates:{latitude:91,longitude:0}},{name:'Venue',coordinates:{latitude:1}},{name:'Venue',coordinates:{latitude:1,longitude:2,other:3}}])assert.throws(()=>recordInput('event',{...eventInput,location},'per_example'));
+  assert.throws(()=>recordInput('task',{name:'Example',location:{name:'Venue'}},'per_example'));
+});
