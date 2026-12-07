@@ -52,7 +52,7 @@ import { primaryAction, recordChoices, saveDestination, type HealthLocation } fr
 import {
   buildObservationValue, documentTypes, eventTypes, labelFrom, makeEmpty,
   assessmentStatuses, observationValue, regimenStatuses, regimenTypes, seedDemo,
-  validateConcern, validateObservation, validateRegimen, validateEventTime, valueTypes,
+  validateConcern, validateObservation, validateRegimen, validateEventTime, formatEventRange, valueTypes,
   type HealthKind, type Metric, type Observation, type Regimen,
 } from './demo-model'
 
@@ -641,7 +641,7 @@ async function loadTimeline(more=false,force=false,rebuild=false){
         const items=page.items.map(raw=>{
           if(kind==='observation'){const o=decodeHealthRecord(kind,raw) as Observation;return {id:o.id,kind,date:o.observedDate,title:observationTitle(o),meta:'测量记录'}}
           const row=getList(kind).find(item=>item.id===raw.id)!
-          return kind==='event'?{id:row.id,kind,date:row.date,title:row.summary,meta:eventName(row)+(row.timeStart?' · '+row.timeStart:'')}:{id:row.id,kind,date:row.assessedDate,title:row.title,meta:'评估记录'}
+          return kind==='event'?{id:row.id,kind,date:row.date,title:row.summary,meta:eventTimelineMeta(row)}:{id:row.id,kind,date:row.assessedDate,title:row.title,meta:'评估记录'}
         })
         return {items,nextCursor:page.nextCursor}
       },term,new Set(entries.map(row=>row.kind+':'+row.id)))
@@ -982,12 +982,14 @@ const referenceFor=(observation:Observation,metric?:Metric)=>metric?compareRefer
 const metricRangeLabel=(metric:Metric)=>formatReferenceRange(metric,metric.defaultUnit)
 const observationTitle = (o: Observation) => nameOfMetric(o.metricId) + ' · ' + observationValue(o,demo.metrics.find(m=>m.id===o.metricId))
 const eventName = (e: {eventType:string}) => labelFrom(eventTypes,e.eventType)
+const eventTimelineMeta = (e: import('./demo-model').HealthEvent) => eventName(e) +
+  (e.endDate && e.endDate !== e.date ? ' · '+formatEventRange(e) : e.timeStart ? ' · '+e.timeStart+'—'+e.timeEnd : '')
 const docName = (d: {documentType:string}) => labelFrom(documentTypes,d.documentType)
 const assessmentCount = computed(() => demo.assessments.length)
 const docCount = computed(() => demo.documents.length)
 const timeline = computed(() => [
   ...demo.observations.map(o=>({ id:o.id,kind:'observation' as const,date:o.observedDate,title:observationTitle(o),meta:'测量记录' })),
-  ...demo.events.map(e=>({ id:e.id,kind:'event' as const,date:e.date,title:e.summary,meta:eventName(e)+(e.timeStart?' · '+e.timeStart:'') })),
+  ...demo.events.map(e=>({ id:e.id,kind:'event' as const,date:e.date,title:e.summary,meta:eventTimelineMeta(e) })),
   ...demo.assessments.map(a=>({ id:a.id,kind:'assessment' as const,date:a.assessedDate,title:a.title,meta:'评估记录' })),
 ].sort((a,b)=>b.date.localeCompare(a.date)))
 const filteredMetrics=computed(()=>{
@@ -1522,7 +1524,7 @@ async function formSave() {
     }
   }
   if(kind==='concern') formError.value=validateConcern(v.onsetDate,v.resolvedDate)??''
-  if(kind==='event') formError.value=validateEventTime(v.timeStart,v.timeEnd)??''
+  if(kind==='event') formError.value=validateEventTime(v.timeStart,v.timeEnd,v.date,v.endDate)??''
   if(kind==='regimen') formError.value=validateRegimen(v.startDate,v.endDate)??''
   if(kind==='observation') formError.value=validateObservation(demo.metrics.find(m=>m.id===v.metricId),String(v.value??''))??''
   if(!liveMode&&kind==='metric' && demo.metrics.some(m=>m.name.trim()===String(v.name).trim() && m.id!==editId.value)) formError.value='已有同名指标，可直接使用现有指标'
@@ -2098,7 +2100,7 @@ function detailName(kind: HealthKind,record:any) {
                 <div v-for="e in (concernSectionState('events')==='ready'?pagedConcern.events:[])" :key="e.id" class="concern-record-row">
                   <button type="button" class="row-link" @click="show('event',e.id)">
                     <span class="list-icon"><CalendarDays :size="18"/></span>
-                    <span class="row-main"><b>{{ e.summary }}</b><small>{{ displayDate(e.date) }}</small></span><ChevronRight :size="17"/>
+                    <span class="row-main"><b>{{ e.summary }}</b><small>{{ formatEventRange(e) }}</small></span><ChevronRight :size="17"/>
                   </button>
                   <button v-if="activeRelationCard==='events'&&concernEdge('event',e.id)" class="concern-unlink" type="button"
                     :aria-label="'解除事件关联：'+e.summary" :disabled="relationBusy" @click="removeConcernLink(concernEdge('event',e.id)!)"><Link2 :size="15"/></button>
@@ -2214,7 +2216,7 @@ function detailName(kind: HealthKind,record:any) {
                   <dl class="detail-fields"><div><dt>记录日期</dt><dd>{{ displayDate(current.observedDate) }}</dd></div><div v-if="referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))?.comparison"><dt>本次比较依据</dt><dd>{{ formatReferenceRange(referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.range,referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.unit) }} · {{ referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.sourceNote }}{{ referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))!.comparison!.source==='observation'?'（本次报告）':'（指标默认）' }}</dd></div>
                     <div v-else-if="referenceFor(current,demo.metrics.find(m=>m.id===current.metricId))?.reason==='unit_mismatch'"><dt>范围比较</dt><dd>单位不同，暂不比较</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl>
                 </template>
-                <template v-else-if="selected.kind==='event'"><p class="body-copy">{{ current.description || '没有补充说明' }}</p><dl class="detail-fields"><div><dt>事件类型</dt><dd>{{ eventName(current) }}</dd></div><div><dt>发生日期</dt><dd>{{ displayDate(current.date) }}</dd></div><div v-if="current.timeStart"><dt>发生时段</dt><dd>{{ current.timeStart }}—{{ current.timeEnd }}</dd></div><div><dt>地点</dt><dd>{{ current.location||'未填写' }}</dd></div></dl></template>
+                <template v-else-if="selected.kind==='event'"><p class="body-copy">{{ current.description || '没有补充说明' }}</p><dl class="detail-fields"><div><dt>事件类型</dt><dd>{{ eventName(current) }}</dd></div><div><dt>发生时间</dt><dd>{{ formatEventRange(current) }}</dd></div><div><dt>地点</dt><dd>{{ current.location||'未填写' }}</dd></div></dl></template>
                 <template v-else-if="selected.kind==='document'"><div class="document-preview"><FileHeart :size="40"/><span>{{ current.fileName }}</span><HealthDocumentPreview v-if="liveMode && current.artifactRef" :key="selectedSpaceId+':'+current.id" :space-id="selectedSpaceId" :record-id="current.id" :title="current.title || current.fileName"/><small v-if="liveMode">文件安全保存于 LifeSpace</small><small v-else>体验版仅保存文件名</small></div><dl class="detail-fields"><div><dt>资料类型</dt><dd>{{ docName(current) }}</dd></div><div><dt>资料日期</dt><dd>{{ displayDate(current.issuedDate) }}</dd></div><div><dt>出具机构</dt><dd>{{ current.issuerName||'未填写' }}</dd></div></dl></template>
                 <template v-else-if="selected.kind==='assessment'"><p class="body-copy">{{ current.content }}</p><dl class="detail-fields"><div><dt>评估日期</dt><dd>{{ displayDate(current.assessedDate) }}</dd></div><div><dt>来源说明</dt><dd>{{ current.sourceNote||'未填写' }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
                 <template v-else-if="selected.kind==='regimen'"><p class="body-copy">{{ current.instructions }}</p><dl class="detail-fields"><div><dt>方案类型</dt><dd>{{ labelFrom(regimenTypes,current.regimenType) }}</dd></div><div v-if="current.legacyRecurrence"><dt>执行计划</dt><dd>旧周期规则待清理；暂不编辑或创建新计划</dd></div><div><dt>开始日期</dt><dd>{{ displayDate(current.startDate) }}</dd></div><div><dt>结束日期</dt><dd>{{ displayDate(current.endDate) }}</dd></div><div><dt>来源资料</dt><dd><button v-if="current.sourceDocumentId" class="inline-link" type="button" @click="show('document',current.sourceDocumentId)">{{ nameOfDocument(current.sourceDocumentId) }} <ChevronRight :size="14"/></button><span v-else>未关联</span></dd></div><div v-if="current.sourceNote"><dt>来源说明</dt><dd>{{ current.sourceNote }}</dd></div><div v-if="current.notes"><dt>备注</dt><dd>{{ current.notes }}</dd></div></dl></template>
@@ -2487,9 +2489,9 @@ function detailName(kind: HealthKind,record:any) {
           <template v-else-if="editKind==='event'">
             <label><span class="field-label">发生了什么 <span class="required-mark" aria-hidden="true">*</span></span><input v-model="draft.summary" maxlength="200" required placeholder="例如：一次门诊咨询"/></label>
             <label>事件类型<select v-model="draft.eventType"><option v-for="[value,name] in eventTypes" :key="value" :value="value">{{ name }}</option></select></label>
-            <label><span class="field-label">发生日期 <span class="required-mark" aria-hidden="true">*</span></span><input v-model="draft.date" type="date" required/></label>
+            <div class="form-two"><label><span class="field-label">开始日期 <span class="required-mark" aria-hidden="true">*</span></span><input v-model="draft.date" type="date" required/></label><label>结束日期（选填）<input v-model="draft.endDate" type="date" :min="draft.date"/></label></div>
             <div class="form-two"><label>开始时间（选填）<input v-model="draft.timeStart" type="time"/></label><label>结束时间（选填）<input v-model="draft.timeEnd" type="time"/></label></div>
-            <p class="helper-copy">只记日期也可以；填写时间时，需要同时填写开始和结束时间。</p>
+            <p class="helper-copy">不填结束日期表示当天结束；只记日期也可以。填写时间时，需要同时填写开始和结束时间。</p>
             <label>地点<input v-model="draft.location" placeholder="例如：社区医院"/></label>
             <label>事情经过<textarea v-model="draft.description" rows="3"/></label>
             <label>状态<select v-model="draft.status"><option value="active">已记录</option><option value="cancelled">已取消</option></select></label>

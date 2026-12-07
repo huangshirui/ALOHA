@@ -40,6 +40,26 @@ describe('LifeSpace Health projection (synthetic only)', () => {
     expect(fields.when).toEqual({kind:'date',start:'2026-12-31',endExclusive:'2027-01-01'})
     expect(fields.location).toEqual({name:'示例地点'})
   })
+  it('round-trips inclusive date ranges without losing the last day', () => {
+    for (const original of [
+      {kind:'date',start:'2026-06-10',endExclusive:'2026-06-13'},
+      {kind:'date',start:'2026-12-31',endExclusive:'2027-01-02'},
+      {kind:'date',start:'2028-02-28',endExclusive:'2028-03-01'},
+      {kind:'date',start:'2026-06-10',endExclusive:'2026-06-11'},
+    ]) {
+      const dto=decodeHealthRecord('event',rec('event',{when:original,status:'active'}))
+      expect(encodeHealthFields('event',{...dto},'per_synthetic').when).toEqual(original)
+    }
+    const dto=decodeHealthRecord('event',rec('event',{when:{kind:'date',start:'2026-06-10',endExclusive:'2026-06-13'}}))
+    expect(dto).toMatchObject({date:'2026-06-10',endDate:'2026-06-12',timeStart:'',timeEnd:''})
+    expect(encodeHealthFields('event',{date:'2026-06-10',endDate:'2026-06-12'},'per_synthetic').when)
+      .toEqual({kind:'date',start:'2026-06-10',endExclusive:'2026-06-13'})
+  })
+  it('rejects inverted dates and incomplete times', () => {
+    expect(()=>encodeHealthFields('event',{date:'2026-06-10',endDate:'2026-06-09'},'per_synthetic')).toThrow()
+    expect(()=>encodeHealthFields('event',{date:'2026-06-10',timeStart:'09:00'},'per_synthetic')).toThrow()
+    expect(()=>encodeHealthFields('event',{date:'2026-02-30'},'per_synthetic')).toThrow()
+  })
   it('encodes only shared v1/v2 regimen fields and never overwrites legacy recurrence', () => {
     const fields=encodeHealthFields('regimen',{
       name:'Synthetic regimen',regimenType:'wellness',instructions:'Example',
@@ -70,15 +90,18 @@ describe('LifeSpace Health projection (synthetic only)', () => {
     try {
       for(const timezone of ['UTC','America/Los_Angeles','Europe/Amsterdam','Asia/Shanghai']) {
         process.env.TZ=timezone
-        const original={kind:'instant',start:'2026-10-28T08:15:00.000Z',
-          endExclusive:'2026-10-28T09:45:00.000Z'}
-        const dto=decodeHealthRecord('event',rec('event',{
-          eventType:'visit',summary:'Synthetic timezone test',when:original,status:'active',
-        }))
-        const fields=encodeHealthFields('event',{
-          ...dto,eventType:'visit',summary:'Synthetic timezone test',status:'active',
-        },'per_synthetic')
-        expect(fields.when).toEqual(original)
+        for (const original of [
+          {kind:'instant',start:'2026-10-28T08:15:00.000Z',endExclusive:'2026-10-28T09:45:00.000Z'},
+          {kind:'instant',start:'2026-10-28T23:15:00.000Z',endExclusive:'2026-10-30T01:45:00.000Z'},
+        ]) {
+          const dto=decodeHealthRecord('event',rec('event',{
+            eventType:'visit',summary:'Synthetic timezone test',when:original,status:'active',
+          }))
+          const fields=encodeHealthFields('event',{
+            ...dto,eventType:'visit',summary:'Synthetic timezone test',status:'active',
+          },'per_synthetic')
+          expect(fields.when).toEqual(original)
+        }
       }
     } finally {
       if(originalTimezone===undefined)delete process.env.TZ
