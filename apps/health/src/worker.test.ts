@@ -85,7 +85,8 @@ describe('HealthConcern semantic relation BFF (synthetic)',()=>{
     predicate:kind==='health_metric'?'monitors':'relates_to',
     target:{kind:'record',modelKey:kind,recordId:'rec_target'},
   })
-  function mock(overrides:{targetOwner?:string;relationConcern?:string}={}){
+  function mock(overrides:{targetOwner?:string;relationConcern?:string;concernOwner?:string;relationPages?:{items:unknown[];nextCursor:string|null}[]}={}){
+    let relationPage=0
     const calls:{path:string;method:string;body?:unknown}[]=[]
     const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
       const path=new URL(String(input)).pathname,method=init?.method??'GET'
@@ -96,13 +97,13 @@ describe('HealthConcern semantic relation BFF (synthetic)',()=>{
       if(path==='/api/v1/spaces/spc_test/members')
         return success([{userId:'usr_self',personId:'per_self'}])
       if(path.endsWith('/health_concern/records/rec_concern'))
-        return success({id:'rec_concern',subjectPersonId:'per_self'})
+        return success({id:'rec_concern',subjectPersonId:overrides.concernOwner??'per_self'})
       if(path.endsWith('/health_metric/records/rec_target'))
         return success({id:'rec_target',valueType:'number'})
       if(path.endsWith('/health_document/records/rec_target'))
         return success({id:'rec_target',subjectPersonId:overrides.targetOwner??'per_self'})
       if(path.endsWith('/semantic-relations')&&method==='GET')
-        return success({items:[edge()],nextCursor:null})
+        return success(overrides.relationPages?.[relationPage++]??{items:[edge()],nextCursor:null})
       if(path.endsWith('/semantic-relations')&&method==='POST')
         return success({...edge(body.target.modelKey),target:body.target})
       if(path.endsWith('/semantic-relations/rel_synthetic')&&method==='GET')
@@ -124,6 +125,46 @@ describe('HealthConcern semantic relation BFF (synthetic)',()=>{
     const url=String(f.mock.calls.find(c=>new URL(String(c[0])).pathname.endsWith('/semantic-relations'))![0])
     expect(new URL(url).searchParams.get('sourceRecordId')).toBe('rec_concern')
     expect(new URL(url).searchParams.get('sourceModelKey')).toBe('health_concern')
+  })
+  it('projects supported edges across pages even when a page only contains other valid types',async()=>{
+    const other={...edge('health_document'),id:'rel_other',target:{kind:'record',modelKey:'health_concern',recordId:'rec_other'}}
+    const document={...edge('health_document'),id:'rel_document'}
+    const alternative={...edge(),id:'rel_alternative',predicate:'relates_to'}
+    const {f}=mock({relationPages:[
+      {items:[other],nextCursor:'next_page'},
+      {items:[edge(),alternative,document],nextCursor:null},
+    ]})
+    const response=await handleHealthApi(make(prefix),env,f)
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.items).toEqual([edge(),document])
+    const requests=f.mock.calls.map(c=>new URL(String(c[0]))).filter(u=>u.pathname.endsWith('/semantic-relations'))
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.searchParams.get('cursor')).toBe('next_page')
+  })
+  it('returns an empty projection for only unsupported valid edges',async()=>{
+    const other={...edge('health_document'),target:{kind:'record',modelKey:'health_concern',recordId:'rec_other'}}
+    const {f}=mock({relationPages:[{items:[other],nextCursor:null}]})
+    const response=await handleHealthApi(make(prefix),env,f)
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.items).toEqual([])
+  })
+  it('rejects malformed and out-of-scope edges rather than hiding a contract failure',async()=>{
+    for(const invalid of [
+      {...edge(),spaceId:'spc_other'},
+      {...edge(),source:{...edge().source,recordId:'rec_other'}},
+      {...edge(),target:null},
+      {...edge(),predicate:null},
+    ]){
+      const {f}=mock({relationPages:[{items:[edge(),invalid],nextCursor:null}]})
+      const response=await handleHealthApi(make(prefix),env,f)
+      expect(response.status).toBe(502)
+      expect(await response.json()).toEqual({error:'invalid_relation_response'})
+    }
+  })
+  it('still denies reading a Concern owned by another Person',async()=>{
+    const {f,calls}=mock({concernOwner:'per_other'})
+    expect((await handleHealthApi(make(prefix),env,f)).status).toBe(403)
+    expect(calls.some(c=>c.path.endsWith('/semantic-relations'))).toBe(false)
   })
   it('chooses monitors for Metrics and refuses browser-selected predicates',async()=>{
     const {f,calls}=mock()
