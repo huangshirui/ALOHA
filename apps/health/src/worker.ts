@@ -652,10 +652,20 @@ async function handleConcernRelations(
         !Array.isArray(payload.data.items)||
         !(payload.data.nextCursor===null||typeof payload.data.nextCursor==='string'))
         return json('invalid_relation_response',502)
-      // Any unexpected edge is an upstream contract error, not data to render.
-      if(!payload.data.items.every(edge=>isConcernRelation(edge,concernId!)))
-        return json('unexpected_relation_type',502)
-      items.push(...payload.data.items)
+      // Core owns the shared graph; Health only projects its supported edges.
+      // Fail closed on malformed or out-of-scope edges, not on other valid types.
+      for(const edge of payload.data.items){
+        if(!object(edge)||typeof edge.id!=='string'||!/^rel_[A-Za-z0-9_-]+$/.test(edge.id)||
+          edge.spaceId!==spaceId||typeof edge.createdAt!=='string'||
+          !object(edge.source)||edge.source.kind!=='record'||edge.source.modelKey!=='health_concern'||
+          edge.source.recordId!==concernId||
+          !object(edge.target)||edge.target.kind!=='record'||
+          typeof edge.target.modelKey!=='string'||!/^[a-z][a-z0-9_]{1,62}$/.test(edge.target.modelKey)||
+          typeof edge.target.recordId!=='string'||!recordPattern.test(edge.target.recordId)||
+          typeof edge.predicate!=='string'||!/^[a-z][a-z0-9_]*$/.test(edge.predicate))
+          return json('invalid_relation_response',502)
+        if(isConcernRelation(edge,concernId!))items.push(edge)
+      }
       cursor=payload.data.nextCursor
       if(!cursor)return Response.json({data:{items}},{headers:{'Cache-Control':'private, no-store'}})
     }

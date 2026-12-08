@@ -139,6 +139,11 @@
 - **安全**：浏览器不提交 source、predicate、其他用户 ID 或 Core 地址。BFF 从当前 Access Session、LifeSpace 当前 Space Person 解析拥有者，对目标记录执行 Model/Person 校验（Metric 是 Space 共享指标目录）；Core 再核验双方的 Application/Model/Grant/Policy 权限。只有指定 Concern 的关系可解除；没有授权不得从 BFF 查询、写入或删除其他人的关系。
 - **范围限制**：暂不做全应用语义关系编辑器、批量关联、关系传播、AI 自动关联，或关联不同 Space 的健康事实；普通记录详情上的关系多选与 Assessment 证据 `based_on` 留待下一项。实际多人、跨 Space 授权仍由 LifeSpace 授权契约单独处理。
 
+## HealthConcern shared-graph read compatibility / 共享关系读取兼容性
+
+- Core owns the shared semantic graph; the Health detail API projects only the supported target/predicate combinations. Valid but unsupported edges (including Concern-to-Concern) are ignored for this projection, not deleted or treated as a request failure. Continue reading the upstream cursor even when a page contains no supported edges.
+- Malformed responses, mismatched source/Space, authorization failures and the existing bounded pagination limit still fail explicitly. Create/unlink restrictions and Core endpoint authority are unchanged. No new related-Concern UI or platform schema is introduced.
+
 ## 2026-10-30 · HealthConcern 详情密度和关联编辑 UX V2
 
 - **四张用途卡片**：保留「现在怎么样？」「正在做什么？」「最近发生了什么？」「有哪些依据？」四个区块；不再将低频关联操作放入独立大卡片。每张业务卡片提供弱强调的「管理关联」，只有进入管理状态时才露出「关联已有记录」选择器和逐行解除按钮；普通浏览的行只负责进入详情。
