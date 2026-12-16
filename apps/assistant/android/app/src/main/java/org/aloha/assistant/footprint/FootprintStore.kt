@@ -1,0 +1,58 @@
+package org.aloha.assistant.footprint
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+/** App-private, encrypted L0 observations. No cache eviction or cloud writes. */
+internal class FootprintStore(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE fixes (id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, payload BLOB NOT NULL)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        error("No destructive migration")
+    }
+
+    fun count(): Long = readableDatabase.rawQuery("SELECT COUNT(*) FROM fixes", null).use {
+        check(it.moveToFirst())
+        it.getLong(0)
+    }
+
+    private val key: SecretKey by lazy {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(KEY_ALIAS, null)
+        if (existing != null) existing as SecretKey
+        else {
+            check(count() == 0L) { "Existing observations have no key" }
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build())
+            }.generateKey()
+        }
+    }
+
+    fun append(id: String, json: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD(id.toByteArray(Charsets.UTF_8))
+        val payload = cipher.doFinal(json.toByteArray(Charsets.UTF_8))
+        writableDatabase.insertOrThrow("fixes", null, ContentValues().apply {
+            put("id", id)
+            put("nonce", cipher.iv)
+            put("payload", payload)
+        })
+    }
+
+    private companion object { const val KEY_ALIAS = "aloha.footprint.v1" }
+}
