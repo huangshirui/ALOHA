@@ -139,7 +139,7 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val count = runCatching { FootprintStore(this).use { it.count() } }.getOrNull()
-        status.text = "状态 / State: ${FootprintService.state}\n本地记录 / Local records: ${count ?: "unavailable"}"
+        status.text = "状态 / State: ${FootprintService.state}\n本地记录 / Local records: ${count ?: "unavailable"}\n${FootprintService.diagnostics}"
     }
 
     override fun onDestroy() {
