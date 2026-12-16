@@ -82,7 +82,7 @@ Suggested device matrix: compare baseline vs adaptive on the same device and
 settings; stationary overnight, walking, driving, navigation running and ending,
 indoor/outdoor transitions, low battery/charging, airplane mode, screen off,
 provider disabled and explicit stop. Record total session/active-request time,
-accepted and passive-only counts, longest observed gap, manual route coverage,
+accepted and passive-only counts, longest reception gap, manual route coverage,
 and device battery drain versus a comparable control. A provisional goal is
 extra drain <=2 percentage points/day (2–4 acceptable for review), not measured.
 Do not publish real routes, coordinates or logs to the public repository.

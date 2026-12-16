@@ -17,7 +17,7 @@ internal class SamplingPolicy(private val startedAt: Long) {
     private var lastActiveEnd = startedAt - 5_000
     private var failures = 0
     private var probeHadGoodFix = false
-    private var preferNetwork = false
+    private var failedProvider: Request? = null
     private var stableSince: Long? = null
     private var stableCount = 0
 
@@ -43,6 +43,7 @@ internal class SamplingPolicy(private val startedAt: Long) {
         // might be echoes of it. Only independent observations extend passive time.
         if (independentPassive && request == Request.PASSIVE && now - lastActiveEnd >= 5_000) {
             failures = 0
+            failedProvider = null
             nextProbe = now
         }
     }
@@ -69,11 +70,11 @@ internal class SamplingPolicy(private val startedAt: Long) {
             if (!available || now - since >= limit || (probeHadGoodFix && now - since >= 5_000)) {
                 if (probeHadGoodFix) {
                     failures = 0
-                    preferNetwork = false
+                    failedProvider = null
                     nextProbe = now + 5_000
                 } else {
                     failures = minOf(4, failures + 1)
-                    preferNetwork = request == Request.GPS
+                    failedProvider = request
                     nextProbe = now + (5_000L shl (failures - 1)).coerceAtMost(60_000L)
                 }
                 request = Request.PASSIVE
@@ -83,7 +84,11 @@ internal class SamplingPolicy(private val startedAt: Long) {
             return request
         }
         if ((!urgent && fresh) || now < nextProbe || now - lastActiveEnd < 5_000) return request
-        val networkFirst = preferNetwork || motion == Motion.STATIONARY
+        val networkFirst = when (failedProvider) {
+            Request.GPS -> true
+            Request.NETWORK -> false
+            else -> motion == Motion.STATIONARY
+        }
         val candidate = when {
             networkFirst && network -> Request.NETWORK
             gps -> Request.GPS

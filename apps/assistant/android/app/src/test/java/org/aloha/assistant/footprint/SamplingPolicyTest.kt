@@ -42,6 +42,16 @@ class SamplingPolicyTest {
         assertEquals(Request.GPS, p.tickAt(240_000))
     }
 
+    @Test fun stationaryNetworkFailureFallsBackToGps() {
+        val p = SamplingPolicy(0)
+        p.goodFix(0, -5.0, 0.0, true)
+        p.goodFix(60_000, -5.0, 0.0, true)
+        p.goodFix(120_000, -5.0, 0.0, true)
+        assertEquals(Request.NETWORK, p.tickAt(301_000))
+        assertEquals(Request.PASSIVE, p.tickAt(321_000))
+        assertEquals(Request.GPS, p.tickAt(326_000))
+    }
+
     @Test fun chargingAndLowPowerUseDifferentFreshnessTargets() {
         val charged = SamplingPolicy(0)
         val low = SamplingPolicy(0)

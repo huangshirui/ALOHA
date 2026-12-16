@@ -209,7 +209,8 @@ class FootprintService : Service() {
             if (independent) passiveOnly++
             // All quality-valid raw points are saved. Only recent, sufficiently
             // accurate non-mock points may drive the adaptive policy.
-            if (!location.isFromMockProvider && location.accuracy <= 50f &&
+            if ((active != SamplingPolicy.Request.PASSIVE || independent) &&
+                !location.isFromMockProvider && location.accuracy <= 50f &&
                 SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos in 0L..10_000_000_000L) {
                 val previous = anchor
                 val excess = previous?.let {
@@ -218,7 +219,7 @@ class FootprintService : Service() {
                 if (previous == null || (excess ?: 0.0) > 0) anchor = Location(location)
                 policy.goodFix(now, excess, if (location.hasSpeed()) location.speed.toDouble() else null, independent)
             }
-            publish(now)
+            evaluate()
         } catch (_: Exception) { fail("storage_failed") }
     }
 
@@ -228,7 +229,7 @@ class FootprintService : Service() {
         diagnostics = "Motion: ${policy.motion} / Request: $active\n" +
             "Session: ${total / 1000}s / active requested: ${requested / 1000}s (${requested * 100 / total}%)\n" +
             "Accepted: $accepted / passive-only: $passiveOnly / rejected: $rejected\n" +
-            "Last fix age: ${lastAccepted?.let { (now-it)/1000 } ?: -1}s / max observed gap: ${maxGapMs/1000}s\n" +
+            "Last fix age: ${lastAccepted?.let { (now-it)/1000 } ?: -1}s / max receive gap: ${maxGapMs/1000}s\n" +
             "Significant motion sensor: ${if (motionArmed) "armed" else "unavailable"}"
     }
 
