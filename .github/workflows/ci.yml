@@ -45,6 +45,31 @@ jobs:
         working-directory: apps/settings
         run: npx wrangler deploy --dry-run --outdir ../../.settings-production-dry-run
 
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm install --global npm@10.9.2
+      - run: npm install --legacy-peer-deps
+      - name: Build shared Assistant Web bundle for Android
+        run: npm exec -w @aloha/assistant -- vite build --config vite.android.config.ts --mode android
+      - name: Build debug APK and run synthetic unit tests
+        working-directory: apps/assistant/android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test -d "$ANDROID_HOME/platforms/android-35"
+          curl --fail --silent --show-error --location https://services.gradle.org/distributions/gradle-8.9-bin.zip -o "$RUNNER_TEMP/gradle-8.9-bin.zip"
+          echo "d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  $RUNNER_TEMP/gradle-8.9-bin.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/gradle-8.9-bin.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/gradle-8.9/bin/gradle" --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

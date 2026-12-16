@@ -41,6 +41,7 @@ class MainActivity : Activity() {
             setOnClickListener { showFootprint(true) }
         })
         root.addView(nav)
+        root.addView(TextView(this).apply { text = "开发版 / Local-only · AI 网络功能暂未接入" })
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this)).build()
         web = WebView(this).apply {

@@ -19,13 +19,16 @@ android {
     kotlinOptions { jvmTarget = "17" }
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/pwaAssets"))
 }
-val syncAssistantWeb by tasks.registering(Sync::class) {
-    val web = rootProject.file("../dist-android")
-    from(web)
-    into(layout.buildDirectory.dir("generated/pwaAssets"))
-    doFirst {
+val web = rootProject.file("../dist-android")
+val verifyAssistantWeb by tasks.registering {
+    doLast {
         check(web.resolve("index.html").isFile) { "Build Assistant with vite.android.config.ts before building Android." }
     }
+}
+val syncAssistantWeb by tasks.registering(Sync::class) {
+    dependsOn(verifyAssistantWeb)
+    from(web)
+    into(layout.buildDirectory.dir("generated/pwaAssets"))
 }
 tasks.named("preBuild").configure { dependsOn(syncAssistantWeb) }
 

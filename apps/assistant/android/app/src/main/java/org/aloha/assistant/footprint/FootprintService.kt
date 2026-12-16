@@ -12,6 +12,7 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Handler
+import android.os.Bundle
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
@@ -30,7 +31,7 @@ class FootprintService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
-        manager = getSystemService(LocationManager::class.java)
+        manager = requireNotNull(getSystemService(LocationManager::class.java))
         worker = HandlerThread("footprint-writer").apply { start() }
         store = FootprintStore(this)
     }
@@ -58,7 +59,7 @@ class FootprintService : Service(), LocationListener {
                 LocationManager.NETWORK_PROVIDER in providers -> LocationManager.NETWORK_PROVIDER
                 else -> null
             }
-            if (active == null && LocationManager.PASSIVE_PROVIDER !in providers) {
+            if (active == null) {
                 error("No enabled provider")
             }
             collecting = true
@@ -66,9 +67,7 @@ class FootprintService : Service(), LocationListener {
             if (LocationManager.PASSIVE_PROVIDER in providers) {
                 manager.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 0L, 0f, this, worker.looper)
             }
-            if (active != null) {
-                manager.requestLocationUpdates(active, 30_000L, 25f, this, worker.looper)
-            }
+            manager.requestLocationUpdates(active, 30_000L, 25f, this, worker.looper)
         } catch (_: Exception) {
             collecting = false
             state = "start_failed"
@@ -112,11 +111,19 @@ class FootprintService : Service(), LocationListener {
         }
     }
 
-    override fun onProviderDisabled(provider: String) { }
+    override fun onProviderDisabled(provider: String) {
+        if (provider != LocationManager.PASSIVE_PROVIDER && collecting) {
+            collecting = false
+            state = "provider_disabled"
+            stopSelf()
+        }
+    }
     override fun onProviderEnabled(provider: String) { }
+    @Suppress("DEPRECATION")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
 
     private fun notification(): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
+        val nm = requireNotNull(getSystemService(NotificationManager::class.java))
         nm.createNotificationChannel(NotificationChannel("footprint", "Footprint recording", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -127,13 +134,13 @@ class FootprintService : Service(), LocationListener {
             .setContentTitle("ALOHA Assistant · 足迹")
             .setContentText("正在本机记录位置 / Recording location locally")
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "停止 / Stop", stop).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "停止 / Stop", stop).build())
             .setOngoing(true).build()
     }
 
     override fun onDestroy() {
         collecting = false
-        manager.removeUpdates(this)
+        runCatching { manager.removeUpdates(this) }
         Handler(worker.looper).post { store.close() }
         worker.quitSafely()
         stopForeground(STOP_FOREGROUND_REMOVE)
