@@ -1,11 +1,9 @@
 package org.aloha.assistant.footprint
 
-/** Pure, monotonic-time scheduler. It controls requests, never filters stored L0 fixes.
- * Timing values are experimental, not accuracy, coverage or battery guarantees.
- */
-internal class SamplingPolicy(private val startedAt: Long) {
-    enum class Request { PASSIVE, GPS, NETWORK }
-    enum class Motion { UNKNOWN, MOVING, STATIONARY }
+/** Monotonic, provider-neutral request policy; never filters stored L0. */
+internal class SamplingPolicy(startedAt: Long, private val config: ExperimentConfig = ExperimentConfig()) {
+    enum class Request { PASSIVE, GPS, NETWORK, FUSED }
+    enum class Motion { UNKNOWN, MOVING, FAST, STATIONARY }
     var request = Request.PASSIVE
         private set
     var motion = Motion.UNKNOWN
@@ -17,65 +15,82 @@ internal class SamplingPolicy(private val startedAt: Long) {
     private var lastActiveEnd = startedAt - 5_000
     private var failures = 0
     private var probeHadGoodFix = false
-    private var failedProvider: Request? = null
+    private val failedProviders = mutableSetOf<Request>()
     private var stableSince: Long? = null
     private var stableCount = 0
+    private var urgent = false
 
-    fun movement(now: Long) {
-        motion = Motion.MOVING
+    fun durationMs(request: Request): Long? = if (config.mode == ExperimentConfig.Mode.CONTINUOUS_GPS) null
+        else (if (request == Request.GPS) config.gpsProbeSeconds else config.networkProbeSeconds) * 1000L
+
+    private fun movement(now: Long, fast: Boolean = false) {
+        motion = if (fast) Motion.FAST else Motion.MOVING
         stableSince = null
         stableCount = 0
         nextProbe = minOf(nextProbe, now)
     }
 
-    /** displacement is from a retained anchor, not the immediately preceding jittery fix. */
+    /** displacement is excess beyond both the anchor radius and reported uncertainty. */
     fun goodFix(now: Long, displacementM: Double?, speedMps: Double?, independentPassive: Boolean) {
+        val previousGood = lastGood
         lastGood = now
         if ((displacementM != null && displacementM > 0) || (speedMps ?: 0.0) >= 1.5) {
-            movement(now)
+            movement(now, (speedMps ?: 0.0) >= config.fastSpeedMps)
         } else if (displacementM != null) {
+            // Sparse observations must not be mistaken for continuous stationary evidence.
+            if (previousGood == null || now - previousGood > maxOf(config.stableSeconds * 1000L, 60_000L)) {
+                stableSince = null
+                stableCount = 0
+                if (motion == Motion.STATIONARY) motion = Motion.UNKNOWN
+            }
             if (stableSince == null) stableSince = now
             stableCount++
-            if (stableCount >= 3 && now - (stableSince ?: now) >= 120_000) motion = Motion.STATIONARY
+            if (stableCount >= 3 && now - (stableSince ?: now) >= config.stableSeconds * 1000L) motion = Motion.STATIONARY
         }
         if (request != Request.PASSIVE) probeHadGoodFix = true
-        // During or immediately after our own active request, passive callbacks
-        // might be echoes of it. Only independent observations extend passive time.
         if (independentPassive && request == Request.PASSIVE && now - lastActiveEnd >= 5_000) {
             failures = 0
-            failedProvider = null
+            failedProviders.clear()
             nextProbe = now
         }
     }
 
-    private fun freshness(charging: Boolean, lowPower: Boolean): Long = when {
-        motion == Motion.STATIONARY -> if (charging) 120_000 else if (lowPower) 300_000 else 180_000
-        charging -> 8_000
-        lowPower -> 45_000
-        else -> 20_000
+    private fun freshness(charging: Boolean, lowPower: Boolean): Long = 1000L * when {
+        motion == Motion.STATIONARY -> if (charging) minOf(config.stationarySeconds, 120)
+            else if (lowPower) maxOf(config.stationarySeconds, 300) else config.stationarySeconds
+        charging -> config.chargingSeconds
+        lowPower -> config.lowPowerSeconds
+        motion == Motion.FAST -> config.fastSeconds
+        else -> config.movingSeconds
     }
 
-    /** Motion events override stale stationary evidence, even if a fresh point exists. */
-    private var urgent = false
     fun motionSignal(now: Long) {
         movement(now)
         urgent = true
     }
 
-    fun tick(now: Long, charging: Boolean, lowPower: Boolean, gps: Boolean, network: Boolean): Request {
+    fun tick(now: Long, charging: Boolean, lowPower: Boolean, gps: Boolean, network: Boolean,
+             fused: Boolean = false): Request {
+        if (config.mode == ExperimentConfig.Mode.PASSIVE_ONLY) return Request.PASSIVE
+        if (config.mode == ExperimentConfig.Mode.CONTINUOUS_GPS) {
+            request = if (gps) Request.GPS else Request.PASSIVE
+            return request
+        }
+        val available = setOfNotNull(
+            Request.GPS.takeIf { gps }, Request.NETWORK.takeIf { network },
+            Request.FUSED.takeIf { fused && config.preferFused })
         val fresh = lastGood?.let { now - it <= freshness(charging, lowPower) } ?: false
         if (request != Request.PASSIVE) {
-            val available = if (request == Request.GPS) gps else network
-            val limit = if (request == Request.GPS) 30_000L else 20_000L
-            if (!available || now - since >= limit || (probeHadGoodFix && now - since >= 5_000)) {
+            val limit = requireNotNull(durationMs(request))
+            if (request !in available || now - since >= limit || (probeHadGoodFix && now - since >= 5_000)) {
                 if (probeHadGoodFix) {
                     failures = 0
-                    failedProvider = null
+                    failedProviders.clear()
                     nextProbe = now + 5_000
                 } else {
                     failures = minOf(4, failures + 1)
-                    failedProvider = request
-                    nextProbe = now + (5_000L shl (failures - 1)).coerceAtMost(60_000L)
+                    failedProviders.add(request)
+                    nextProbe = now + (5_000L shl (failures - 1))
                 }
                 request = Request.PASSIVE
                 lastActiveEnd = now
@@ -84,17 +99,12 @@ internal class SamplingPolicy(private val startedAt: Long) {
             return request
         }
         if ((!urgent && fresh) || now < nextProbe || now - lastActiveEnd < 5_000) return request
-        val networkFirst = when (failedProvider) {
-            Request.GPS -> true
-            Request.NETWORK -> false
-            else -> motion == Motion.STATIONARY
-        }
-        val candidate = when {
-            networkFirst && network -> Request.NETWORK
-            gps -> Request.GPS
-            network -> Request.NETWORK
-            else -> Request.PASSIVE
-        }
+        val order = if (motion == Motion.STATIONARY)
+            listOf(Request.FUSED, Request.NETWORK, Request.GPS)
+        else listOf(Request.GPS, Request.FUSED, Request.NETWORK)
+        val eligible = order.filter { it in available }
+        if (eligible.isNotEmpty() && eligible.all { it in failedProviders }) failedProviders.clear()
+        val candidate = eligible.firstOrNull { it !in failedProviders } ?: Request.PASSIVE
         if (candidate != Request.PASSIVE) {
             request = candidate
             since = now

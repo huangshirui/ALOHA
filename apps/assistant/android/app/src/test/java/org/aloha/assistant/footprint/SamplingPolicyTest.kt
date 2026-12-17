@@ -62,6 +62,45 @@ class SamplingPolicyTest {
         assertEquals(Request.GPS, low.tickAt(46_000, low = true))
     }
 
+    @Test fun adaptiveFallsBackToNativeFusedBeforeNetworkAndSupportsDisablingIt() {
+        val p = SamplingPolicy(0)
+        assertEquals(Request.GPS, p.tick(0, false, false, true, true, true))
+        assertEquals(Request.PASSIVE, p.tick(30_000, false, false, true, true, true))
+        assertEquals(Request.FUSED, p.tick(35_000, false, false, true, true, true))
+        assertEquals(Request.PASSIVE, p.tick(55_000, false, false, true, true, true))
+        assertEquals(Request.NETWORK, p.tick(65_000, false, false, true, true, true))
+        val legacy = SamplingPolicy(0, ExperimentConfig.legacy())
+        assertEquals(Request.NETWORK, legacy.tick(0, false, false, false, true, true))
+    }
+
+    @Test fun controlsAndFastMovementHaveDifferentCadences() {
+        val fast = SamplingPolicy(0)
+        fast.goodFix(0, 10.0, 12.0, true)
+        assertEquals(SamplingPolicy.Motion.FAST, fast.motion)
+        assertEquals(Request.GPS, fast.tickAt(9_000))
+        val passive = SamplingPolicy(0, ExperimentConfig.passive())
+        passive.motionSignal(0)
+        assertEquals(Request.PASSIVE, passive.tickAt(100_000))
+        val continuous = SamplingPolicy(0, ExperimentConfig.continuous())
+        assertEquals(Request.GPS, continuous.tickAt(0))
+        assertEquals(null, continuous.durationMs(Request.GPS))
+        assertEquals(Request.GPS, continuous.tickAt(500_000))
+        assertEquals(Request.PASSIVE, continuous.tickAt(500_001, gps = false))
+    }
+
+    @Test fun softwareBoundaryRespectsUncertaintyAndCoordinateSystem() {
+        val boundary = SpatialEvidence(35)
+        val p = Observation("synthetic", "test", "WGS84", 0.0, 0.0, 15f,
+            0, 0, false, null, null, null)
+        assertEquals(null, boundary.displacementExcess(p))
+        org.junit.Assert.assertTrue(boundary.displacementExcess(p.copy(latitude = 0.0001))!! < 0)
+        org.junit.Assert.assertTrue(boundary.displacementExcess(p.copy(latitude = 0.001))!! > 0)
+        assertEquals(null, boundary.displacementExcess(p.copy(coordinateSystem = "other")))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun invalidConfigIsRejected() { ExperimentConfig(intervalSeconds = 0) }
+
     @Test fun missingProvidersNeverStartUnavailableRequest() {
         val p = SamplingPolicy(0)
         assertEquals(Request.PASSIVE, p.tickAt(0, gps = false, network = false))

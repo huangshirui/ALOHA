@@ -10,6 +10,8 @@ import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import java.io.Writer
 
 /** App-private, encrypted L0 observations. No cache eviction or cloud writes. */
 internal class FootprintStore(context: Context) :
@@ -52,6 +54,18 @@ internal class FootprintStore(context: Context) :
             put("nonce", cipher.iv)
             put("payload", payload)
         })
+    }
+
+    /** Explicit user export only; the database remains encrypted. */
+    fun exportJsonLines(writer: Writer) {
+        readableDatabase.rawQuery("SELECT id, nonce, payload FROM fixes ORDER BY rowid", null).use { rows ->
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            while (rows.moveToNext()) {
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, rows.getBlob(1)))
+                cipher.updateAAD(rows.getString(0).toByteArray(Charsets.UTF_8))
+                writer.append(String(cipher.doFinal(rows.getBlob(2)), Charsets.UTF_8)).append('\n')
+            }
+        }
     }
 
     private companion object { const val KEY_ALIAS = "aloha.footprint.v1" }

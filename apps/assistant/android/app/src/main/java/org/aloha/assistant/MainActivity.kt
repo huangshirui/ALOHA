@@ -2,6 +2,7 @@ package org.aloha.assistant
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -13,6 +14,13 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.EditText
+import android.widget.ScrollView
+import android.widget.Toast
+import android.text.InputType
+import org.json.JSONObject
+import org.aloha.assistant.footprint.ExperimentConfig
+import org.aloha.assistant.footprint.SessionReports
 import android.view.View
 import androidx.webkit.WebViewAssetLoader
 import org.aloha.assistant.footprint.FootprintService
@@ -21,9 +29,10 @@ import java.io.ByteArrayInputStream
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
-    private lateinit var footprint: LinearLayout
+    private lateinit var footprint: ScrollView
     private lateinit var status: TextView
     private var showingFootprint = false
+    private var exporting = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -63,7 +72,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-        footprint = LinearLayout(this).apply {
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
             addView(TextView(this@MainActivity).apply {
@@ -83,10 +92,23 @@ class MainActivity : Activity() {
                 }
             })
             addView(Button(this@MainActivity).apply {
+                text = "实验配置 / Experiment settings"
+                setOnClickListener { configure() }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "导出实验指标 / Export session reports"
+                setOnClickListener { export(false) }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "导出原始轨迹与指标 / Export raw fixes + reports"
+                setOnClickListener { export(true) }
+            })
+            addView(Button(this@MainActivity).apply {
                 text = "刷新状态 / Refresh"
                 setOnClickListener { refresh() }
             })
         }
+        footprint = ScrollView(this).apply { addView(panel) }
         root.addView(footprint, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         web.loadUrl("https://appassets.androidplatform.net/index.html")
@@ -114,7 +136,92 @@ class MainActivity : Activity() {
         if (::status.isInitialized && showingFootprint) refresh()
     }
 
+    private fun configure() {
+        if (FootprintService.busy || exporting) {
+            toast("请先停止记录并等待完成 / Stop and wait first")
+            return
+        }
+        val presets = arrayOf("默认增强 / Enhanced", "旧版对照 / Legacy", "持续 GPS / Continuous GPS",
+            "纯被动 / Passive only", "编辑当前参数 / Edit current")
+        AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
+            .setItems(presets) { _, which ->
+                val selected = when (which) {
+                    0 -> ExperimentConfig()
+                    1 -> ExperimentConfig.legacy()
+                    2 -> ExperimentConfig.continuous()
+                    3 -> ExperimentConfig.passive()
+                    else -> ExperimentConfig.load(this)
+                }
+                val editor = EditText(this).apply {
+                    setText(selected.json().toString(2))
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    minLines = 8
+                    maxLines = 14
+                    setHorizontallyScrolling(false)
+                }
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle("参数（秒、米、米/秒） / Configuration")
+                    .setView(editor).setNegativeButton("取消 / Cancel", null)
+                    .setPositiveButton("保存 / Save", null).create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        try {
+                            check(!FootprintService.busy && !exporting)
+                            val config = ExperimentConfig.parse(JSONObject(editor.text.toString()))
+                            check(ExperimentConfig.save(this, config))
+                            dialog.dismiss()
+                            refresh()
+                        } catch (_: Exception) {
+                            editor.error = "配置无效或正在采集 / Invalid configuration or busy"
+                        }
+                    }
+                }
+                dialog.show()
+            }.setNegativeButton("取消 / Cancel", null).show()
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private fun export(raw: Boolean) {
+        if (FootprintService.busy || exporting) {
+            toast("请先停止记录并等待完成 / Stop and wait first")
+            return
+        }
+        AlertDialog.Builder(this).setTitle("导出 / Export")
+            .setMessage(if (raw) "导出全部原始位置及实验报告为未加密 JSONL。包含敏感坐标，请选择本机私密目录，不要传到公开仓库。"
+                else "导出全部实验报告（不含坐标），仍包含采集时段、设备及电量信息。请保存在私密目录。")
+            .setNegativeButton("取消 / Cancel", null).setPositiveButton("选择保存位置 / Choose file") { _, _ ->
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, if (raw) "footprint-fixes.jsonl" else "footprint-reports.jsonl")
+                }, if (raw) 81 else 82)
+            }.show()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (requestCode !in 81..82 || resultCode != RESULT_OK) return
+        if (FootprintService.busy || exporting) { toast("正在采集 / Busy"); return }
+        exporting = true
+        Thread {
+            val success = runCatching {
+                requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { writer ->
+                    SessionReports.export(this, writer)
+                    if (requestCode == 81) FootprintStore(this).use { it.exportJsonLines(writer) }
+                }
+            }.isSuccess
+            runOnUiThread {
+                exporting = false
+                if (!isDestroyed) toast(if (success) "导出完成 / Exported" else "导出失败，文件可能不完整 / Export failed, file may be incomplete")
+            }
+        }.start()
+    }
+
     private fun requestStart() {
+        if (FootprintService.busy || exporting) { toast("正在采集或导出 / Busy"); return }
         val missing = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             missing += Manifest.permission.ACCESS_FINE_LOCATION
@@ -139,7 +246,11 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val count = runCatching { FootprintStore(this).use { it.count() } }.getOrNull()
-        status.text = "状态 / State: ${FootprintService.state}\n本地记录 / Local records: ${count ?: "unavailable"}\n${FootprintService.diagnostics}"
+        val last = runCatching { SessionReports.latest(this)?.let { JSONObject(it).optString("summary") } }.getOrNull()
+        val summary = if (FootprintService.diagnostics == "No session") last ?: "No session" else FootprintService.diagnostics
+        val selected = runCatching { ExperimentConfig.load(this) }.getOrNull()
+        status.text = "状态 / State: ${FootprintService.state}\n本地记录 / Local records: ${count ?: "unavailable"}\n" +
+            "下次配置 / Next: ${selected?.mode} · modern=${selected?.useModernRequests} · fused=${selected?.preferFused}\n$summary"
     }
 
     override fun onDestroy() {

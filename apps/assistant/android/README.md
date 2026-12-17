@@ -1,88 +1,161 @@
-# ALOHA Assistant Android — initial development baseline
+# ALOHA Assistant Android — Footprint validation build
 
-This is a native host of the existing Assistant, not a separate product, PWA
-surface, or LifeSpace application. The Android build uses the same Vue source.
-The first native module is Footprint (足迹).
+This is the native host of the existing ALOHA Assistant, not a separate product,
+PWA surface or LifeSpace identity. The Web bundle is still a local offline shell,
+not an authenticated Assistant. No new production routing or deployment.
 
-## Local build
+## Build and install / 编译与安装
 
-Prerequisites: JDK 17, Android SDK 35, Gradle 8.9, repository Node/npm baseline.
-A Gradle wrapper and signing/release configuration are not yet included.
+Prerequisites: Git, Node 22.12+ (CI uses Node 22), npm 10.9.2, JDK 17,
+Android SDK Platform 35 and Platform-Tools, Gradle 8.9. Android Studio's SDK
+Manager can install the Android packages. Install Gradle 8.9 separately and
+add its bin directory to PATH; there is no checked-in wrapper yet.
 
-From repository root:
-
+From the repository root on the validation branch:
 ```sh
 npm install --legacy-peer-deps
 npm exec -w @aloha/assistant -- vite build --config vite.android.config.ts --mode android
 cd apps/assistant/android
 gradle :app:testDebugUnitTest :app:assembleDebug
+adb devices
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug APK is under app/build/outputs/apk/debug/. Generated assets and
-build output must not be committed. Do not use a production account or real
-personal data in automated tests.
+On Windows PowerShell use the same commands (ensure JAVA_HOME points to JDK 17,
+ANDROID_HOME to the Android SDK, and gradle/adb are on PATH).
+Enable Developer options/USB debugging on a test phone, approve the computer
+and verify adb devices shows "device". Alternatively copy the APK to the phone
+and explicitly allow installation from the chosen file manager. Keep the same
+local debug signing key across updates; don't uninstall or clear app data to
+fix a signing mismatch without first exporting data. The debug build is not
+a production release. CI builds it and runs synthetic tests; CI does not
+publish an installable artifact. No live data in CI or public repository.
 
-## What this initial code contains
+## Native collection capabilities / 原生能力边界
 
-- Bundled Assistant Web source using a separate Vite config; no service worker.
-- Android WebView local asset origin; external navigation and network requests
-  blocked; no JavaScript bridge or embedded credentials.
-- Native Footprint screen with explicit start/stop and local record count.
-- User-visible location foreground service, passive provider and a provisional
-  adaptive bounded request policy, significant-motion sensor when available, and
-  session diagnostics. This remains an unverified experimental battery strategy.
-- App-private SQLite store with Android Keystore AES-GCM per record; location
-  payload, times, source and accuracy encrypted; random record ID as AAD.
-  No backup, cloud upload, automatic eviction or destructive migration.
-- Synthetic unit tests for basic quality gates.
+- PositionSource: one selected adapter, passive reception and one active
+  subscription, availability, request interval/duration and neutral observations
+  with explicit source/provider, coordinates, coordinate system and timestamps.
+  AndroidPositionSource implements Android LocationManager (GPS, NETWORK,
+  PASSIVE, optional native fused provider). Native fused is not Google Play
+  Services. No Amap/Google SDK, API key, or app INTERNET permission.
+- MotionSource: low-power motion trigger abstraction; AndroidMotionSource uses
+  significant-motion hardware if available. Motion cues can trigger the policy;
+  absent sensors must not be treated as stationary evidence.
+- BoundaryEvidence: software geofence/anchor with uncertainty-aware distance.
+  This is not an OS geofence and cannot independently wake a suspended process.
+  Future SDK geofence/activity transitions can provide supplementary motion
+  evidence, and SDK positioning can replace the source without changing L0
+  storage or the scheduler. Amap/Google adapters are not implemented or bundled.
+- SamplingPolicy: ALOHA-owned, monotonic, configurable, passive-first. Recent
+  accurate nonmock fixes suppress active probes; motion/fast movement shortens
+  cadence; stationary evidence lengthens it. Prefer GPS when moving, native fused
+  or network when stationary; on failure try remaining providers sequentially
+  with bounded exponential backoff. No simultaneous active provider requests.
+- Android API 31+ uses LocationRequest duration for system-enforced expiry;
+  API 26–30 and legacy preset rely on scheduled removal. A best-effort inexact
+  wakeup check supplements the 5 s handler tick while a session exists. OS idle
+  throttling, lock-screen scheduling and vendor process management can delay it.
+  No exact alarm permission, sustained wake lock or automatic start after kill.
+- Raw L0 points are stored independently of policy eligibility, encrypted per
+  record with Android Keystore AES-GCM in app-private SQLite. Basic validity,
+  age and duplicate gates apply. No smoothing, destructive downsampling,
+  cloud writes, map matching or POI inference.
 
-## Deliberate limits / next steps
+## Runtime configuration / 实验参数
 
-The bundled UI is an offline **shell**, not a working authenticated Assistant:
-the existing Web API relies on a same-origin authenticated Gateway. Establish
-a reviewed native authentication/transport boundary before enabling network.
-The existing online PWA's authenticated navigation/cache rules are unchanged.
+Footprint -> Experiment settings -> choose a preset -> edit JSON if desired ->
+Save. Stop and wait for the previous session to finish before changing config
+or exporting. Start a new session; config is snapshotted per session. No code
+change, rebuild or reinstall for parameter/preset comparisons.
 
-No generic native bridge, unified Web/native record adapter, Web offline capture,
-decryption/read/export UI, cloud sync, boot recovery,
-maps, stop inference, device integration or account switching yet.
-This local-only single-device experiment is not a long-term authoritative store.
-Do not use it for irreplaceable data until export, recovery and read-back are
-implemented and verified. Uninstall, data clearing or Keystore loss can make
-unsynced data unrecoverable.
+| Preset | Purpose |
+| --- | --- |
+| Enhanced (default) | Modern bounded requests, native fused candidate, passive, motion sensor, fast cadence, 120 s best-effort wake check |
+| Legacy | Approximate previous adaptive baseline (not a bit-identical historical binary): old request API, GPS/network only, no wake check, equal moving/fast target |
+| Continuous GPS | Active GPS reference, 5 s requested interval; no passive/motion/wake supplement; intentionally power-hungry |
+| Passive only | No active probes; only fixes delivered from other/system requests |
 
-Start is foreground/user initiated and requires precise location and notification
-permission (where applicable); explicit stop, OS kill or reboot does not
-automatically restart this baseline. Validate screen-off behavior, permission
-changes, storage failure, location-provider loss, stop races and battery impact
-on a physical device before expanding scope. No real-world validation claimed.
+All config keys and defaults (seconds unless otherwise noted):
 
-## Footprint risk-first experiment
+| Key | Default | Meaning |
+| --- | --- | --- |
+| mode | ADAPTIVE | ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY |
+| useModernRequests | true | API 31+ bounded LocationRequest |
+| preferFused | true | Include native fused as a stationary/fallback candidate if available |
+| usePassive | true | Subscribe to passive locations |
+| useMotionSensor | true | Arm significant-motion trigger in adaptive mode |
+| wakeCheckSeconds | 120 | Inexact wake check; 0 disables, 60–900 otherwise |
+| movingSeconds | 20 | Moving/unknown freshness target |
+| fastSeconds | 8 | Fast motion freshness target |
+| stationarySeconds | 180 | Stationary freshness target; adjusted for charging/low power |
+| lowPowerSeconds | 45 | Moving/unknown/fast freshness in battery saver or <=20% |
+| chargingSeconds | 8 | Moving/unknown/fast freshness while plugged in |
+| gpsProbeSeconds | 30 | Maximum requested GPS probe time |
+| networkProbeSeconds | 20 | Maximum requested network/fused probe time |
+| intervalSeconds | 5 | Active requested interval (<=2 s while charging in adaptive mode) |
+| accuracyM | 50 | Policy eligibility threshold in metres; worse valid fixes still stored |
+| anchorRadiusM | 35 | Minimum anchor radius in metres (also accounts for accuracy) |
+| stableSeconds | 120 | Stationary evidence span, at least 3 observations |
+| fastSpeedMps | 8 | Reported speed threshold in m/s |
 
-The pure SamplingPolicy uses elapsed time, not wall-clock. Passive requests remain
-subscribed; a recent sufficiently accurate point suppresses further active probes.
-Only passive callbacks while our active subscription is off (with a 5 s guard)
-are counted as passive-only; that is not proof of which app caused a fix.
-GPS probes are capped at 30 s and network probes at 20 s in the scheduler;
-on failure alternate available providers with backoff. Good observations end
-a probe after at least 5 s. Movement evidence uses accuracy-aware anchor distance
-or speed, and optional significant-motion hardware wakes the policy; 3 stable
-observations spanning 2 minutes permit stationary mode. This is a software
-anchor, not an OS geofence. Charging and low-power mode change freshness targets.
-All eligible L0 points are stored independently of whether policy uses them.
+Timing targets are not delivery guarantees. For a controlled ablation, copy
+Enhanced, toggle one setting only (e.g. useMotionSensor, preferFused,
+useModernRequests, usePassive or wakeCheckSeconds), and keep all other
+conditions constant. Changing the provider/SDK binary itself needs a future
+adapter build; existing presets do not install SDKs.
 
-The 5 s handler tick is not a wakeup alarm; deep sleep can delay ticks, even
-probe removal. No wake lock is requested; the measured active subscription time
-is a proxy, not GPS hardware-on time or power. Significant-motion availability
-and delivery, indoor provider behavior, screen-off gap and duty cycle require
-physical-device validation. No claim of continuous recovery on reboot/kill.
-Read/export, persistent session metrics and hardware geofencing remain pending.
+## Validation procedure / 实机验证
 
-Suggested device matrix: compare baseline vs adaptive on the same device and
-settings; stationary overnight, walking, driving, navigation running and ending,
-indoor/outdoor transitions, low battery/charging, airplane mode, screen off,
-provider disabled and explicit stop. Record total session/active-request time,
-accepted and passive-only counts, longest reception gap, manual route coverage,
-and device battery drain versus a comparable control. A provisional goal is
-extra drain <=2 percentage points/day (2–4 acceptable for review), not measured.
-Do not publish real routes, coordinates or logs to the public repository.
+1. Grant precise location and notifications (Android 13+), enable system
+   location, enter Footprint, select Enhanced, tap Start again after permission
+   prompts. Verify foreground notification and local record count increasing
+   outdoors. Stop from app or notification; refresh, wait for "stopped",
+   and confirm the count stays unchanged. Switch config, start another session.
+2. On the same phone, run repeatable blocks: stationary 30 min and overnight;
+   walk 20–30 min including stops; travel by vehicle as passenger; indoor/outdoor
+   transition; navigation app running then stopped; airplane mode with system
+   location on; charging/low power; screen locked; provider disabled; explicit
+   stop, OS process kill and reboot (must not silently resume at this stage).
+   Record approximate start/end, known stops and mode manually. Do not use the
+   phone or interact with the test controls while driving.
+3. Run Enhanced first, then Legacy, Continuous GPS and Passive only on comparable
+   routes/conditions. Continuously recording, not recording at all, and
+   passive-only are different controls. For battery compare matched 8–24 h
+   blocks without USB/charging, same device/OS, screen, other usage, network,
+   temperature and battery settings. Repeat each when practical, alternate
+   order. Avoid low-battery or charging regime mixing in a matched comparison.
+4. On vendor Android, first test default background protection, then test with
+   the app's battery setting unrestricted and background activity allowed if
+   available; document the setting explicitly. Do not assume vendor settings
+   guarantee survival. This experiment needs user-visible FGS, not permanent
+   background permission.
+5. Export session reports after stopping. For route verification export reports
+   + raw fixes via Android's document picker to an explicitly chosen private
+   local destination. JSONL contains one object per line; kind=session contains
+   frozen config + timestamps + metrics and checkpoints; kind=fix contains
+   raw data (old raw records may lack kind/sessionId). Each new fix references
+   its sessionId. Export includes all sessions/observations, is plaintext,
+   and must be protected; report-only excludes coordinates. Do not put either
+   in a public PR, CI or issue. Export is not a backup/restore system.
+6. Interpret metrics: accepted/good/passive-only candidate counts, accuracy
+   counts <=25 m and <=100 m, longest reception gap including first/trailing
+   gaps, provider availability, active subscription estimate, probes/motion
+   signals/wake checks, battery start/end and charging flag. Active time is
+   NOT actual GNSS hardware-on time or energy. Passive attribution is a
+   conservative heuristic, not proof of which app caused a fix. Checkpoints
+   every ~30 s when the service is executing; unexpected kill can leave
+   incomplete last report. Compare manual route coverage and actual missing
+   stretches from raw fixes; a low interval alone does not prove coverage.
+
+Provisional targets (not measured): extra drain <=2 percentage points/day
+ideal, 2–4 for review; high route coverage and no unexplained prolonged gaps.
+Do not assert a winning algorithm until matched device tests pass. Use actual
+elapsed time and report battery deltas; battery percentage is coarse.
+
+## Remaining boundaries
+
+No real device verification, production authentication/transport, native-Web
+record bridge, cloud sync, maps, stop inference, reboot auto-resume or
+long-term backup/recovery yet. A foreground service can be killed by OS or
+vendor policy. No real personal data in automated fixtures or logs.
