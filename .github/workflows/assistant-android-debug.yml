@@ -23,8 +23,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Ensure SDK 35 is available
+        run: |
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          fi
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm exec -w @aloha/assistant -- vite build --config vite.android.config.ts --mode android
       - run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
