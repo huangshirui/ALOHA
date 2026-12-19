@@ -71,7 +71,8 @@ change, rebuild or reinstall for parameter/preset comparisons.
 
 | Preset | Purpose |
 | --- | --- |
-| Balanced (V2 default) | 5 s derived minimum / 25 m target / 30 s moving target |
+| Balanced (V3 default) | 5 s derived minimum / 25 m target / 30 s moving target |
+| V2 Balanced | Previous 0.3.0-dev scheduling and motion state for comparison |
 | Precise | 3 s / 15 m / 20 s |
 | Economy | 10 s / 50 m / 60 s |
 | V1 Enhanced | Original adaptive policy and parameters (0.2.0-dev reference); extra diagnostic writes in this build mean it is not an identical energy baseline |
@@ -79,16 +80,15 @@ change, rebuild or reinstall for parameter/preset comparisons.
 | Continuous GPS | Active GPS reference, 5 s requested interval, no passive/motion/wake supplement |
 | Passive only | No active probes |
 
-A saved pre-V2 config without algorithmVersion loads as V1, preserving its
-existing fields. Select Balanced to switch explicitly after upgrading.
+A saved pre-V2 config without algorithmVersion loads as V1, and a saved V2 config stays V2. Select V3 Balanced explicitly after upgrading.
 Current/last session and next preset are labelled independently. Select Edit current
 to edit a custom JSON; import/export configuration JSON through the document
 picker. Presets are frozen on starting a session; selecting a preset and saving
 restores its defaults. JSON has strict key/type/range validation.
 
-| Key | V2 default | Meaning |
+| Key | V3 default | Meaning |
 | --- | --- | --- |
-| algorithmVersion | 2 | 1 selects original scheduling; V2 analysis fields are inactive for V1 |
+| algorithmVersion | 3 | 1 original, 2 previous delayed analysis, 3 revised adaptive policy |
 | mode | ADAPTIVE | ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY |
 | useGps / useNetwork / preferFused | true / true / true | Enable active source candidates; passive can still receive locations from these providers |
 | useModernRequests / usePassive / useMotionSensor | true / true / true | Bounded API31+ requests, passive subscription, motion cue |
@@ -108,6 +108,10 @@ restores its defaults. JSON has strict key/type/range validation.
 | lowBatteryPercent / respectPowerSave | 20 / true | Low-power threshold and system saver response |
 | lowStationarySeconds / chargingStationarySeconds | 300 / 180 | Stationary freshness/time targets |
 | boostCharging | true | Boost moving requests when plugged; no default stationary acceleration |
+| motionEvidenceSeconds | 600 | V3 motion evidence TTL, separate from geometry gap; must cover largest stationary refresh + request + confirmation budget |
+| motionRecheckSeconds / motionRecheckIntervalSeconds | 120 / 10 | Cue-driven low-power recheck window and cadence (low-battery cadence still respected) |
+| motionGpsVerificationSignals / motionGpsVerificationMinSpacingSeconds | 2 / 15 | Spaced cues and a low-power check may permit a single GPS verification per recheck-window cooldown |
+| providerHistorySeconds | 600 | Recent direct provider results used to rank low-power candidates |
 
 ### V2 analysis and collection / 第二版算法
 
@@ -144,6 +148,31 @@ restores its defaults. JSON has strict key/type/range validation.
   bad ones. The device's correctness, motion classification, and battery
   impact require further experiments. Native source only; no SDK dependency.
 
+### V3 adaptive acquisition / 第三版采集策略
+
+- A geometry gap still breaks a path segment but no longer invalidates a nearby
+  stationary anchor. Motion evidence expires on its own bounded timer; a
+  compatible refresh extends it. A sensor cue starts a temporary low-power
+  recheck, not a confirmed movement transition. Repeated spaced cues after a
+  low-power check may justify bounded GPS verification (not in low-power mode).
+- Unknown/stationary prefers available fused/network; moving/fast prefers GPS.
+  Each enabled source has its own exponential failure backoff. Other sources'
+  direct successes and passive coverage cannot reset that backoff. Recent
+  successful low-power sources are ranked by reported accuracy and latency.
+  A failed sequence tries other eligible sources before retrying a used one.
+- A fresh, compatible, precise direct callback is usable for that request
+  (even if its raw location was already received passively), not a guarantee
+  of final credibility or physical GNSS use. Global freshness can also be
+  satisfied by another callback. Such cancellation is not a source success
+  or a failure. Cached pre-request fixes cannot establish a direct result.
+  Probe diagnostics include selection reason, outcome, actual returned
+  provider, quality/latency and per-source history; direct callbacks are
+  logged separately, even if raw deduplication applies. Raw coordinates,
+  delayed assessments, export scope, signing/application ID and DB schema
+  remain unchanged. Device walking and stationary trials are required.
+- Provider rankings are session-local, based on observed outputs, not presumed
+  energy consumption. A native fused provider can itself use GNSS.
+
 Timing targets are not delivery guarantees. For controlled comparisons, copy
 Balanced, change one parameter, save, then start a new session. A new source
 adapter still requires a new build.
@@ -151,7 +180,7 @@ adapter still requires a new build.
 ## Validation procedure / 实机验证
 
 1. Grant precise location and notifications (Android 13+), enable system
-   location, enter Footprint, select Balanced (V2), tap Start again after permission
+   location, enter Footprint, select V3 Balanced, tap Start again after permission
    prompts. Verify foreground notification and local record count increasing
    outdoors. Stop from app or notification; refresh, wait for "stopped",
    and confirm the count stays unchanged. Switch config, start another session.
@@ -162,7 +191,7 @@ adapter still requires a new build.
    stop, OS process kill and reboot (must not silently resume at this stage).
    Record approximate start/end, known stops and mode manually. Do not use the
    phone or interact with the test controls while driving.
-3. Run Balanced first, then V1 Enhanced, Continuous GPS and Passive only on comparable
+3. Run V3 Balanced first, then V2 Balanced, V1 Enhanced, Continuous GPS and Passive only on comparable
    routes/conditions. Continuously recording, not recording at all, and
    passive-only are different controls. For battery compare matched 8–24 h
    blocks without USB/charging, same device/OS, screen, other usage, network,

@@ -6,7 +6,8 @@ import kotlin.math.*
 internal data class TraceCandidate(
     val id: String, val point: Observation, val receivedMs: Long,
     val ageMs: Long, val independent: Boolean, val probeId: Long?,
-    val charging: Boolean = false, val lowPower: Boolean = false
+    val charging: Boolean = false, val lowPower: Boolean = false,
+    val directActive: Boolean = false
 ) {
     val observedMs get() = point.elapsedNanos / 1_000_000L
 }
@@ -63,6 +64,10 @@ internal class TraceAnalysis(private val c: ExperimentConfig) {
 
     /** Two consistent, fresh, precise observations may provisionally satisfy a probe.
      * This is only a scheduling hint, not a finalized credibility decision. */
+    fun compatiblePrecise(p: TraceCandidate): Boolean =
+        eligible(p) && p.point.accuracyM <= c.accuracyM &&
+            (anchor?.let { TraceGeometry.feasible(it,p,c) } != false)
+
     fun provisionalSupport(p: TraceCandidate): Boolean {
         if (!eligible(p) || p.point.accuracyM>c.accuracyM) return false
         val prior=provisional
@@ -146,15 +151,18 @@ internal class TraceMotion(private val c: ExperimentConfig) {
     private var lastObservation: Long?=null
 
     fun hint() {
+        if(c.algorithmVersion >= 3) return // A sensor hint requests a recheck; it is not displacement evidence.
         if(state==SamplingPolicy.Motion.STATIONARY) state=SamplingPolicy.Motion.UNKNOWN
         stableCount=0
     }
+    private fun evidenceWindowMs() = (if(c.algorithmVersion>=3) c.motionEvidenceSeconds else c.gapSeconds)*1000L
     fun expire(now: Long) {
-        if(lastObservation?.let { now-it>c.gapSeconds*1000L }==true) {
+        val evidenceMs = evidenceWindowMs()
+        if(lastObservation?.let { now-it>evidenceMs }==true) {
             state=SamplingPolicy.Motion.UNKNOWN
             anchor=null;movementFirst=null;movementCount=0;stableCount=0
         }
-        if(lastPrecise?.let { now-it>c.gapSeconds*1000L }!=false) {
+        if(lastPrecise?.let { now-it>evidenceMs }!=false) {
             stableCount=0
             if(state==SamplingPolicy.Motion.STATIONARY) state=SamplingPolicy.Motion.UNKNOWN
         }
@@ -166,7 +174,8 @@ internal class TraceMotion(private val c: ExperimentConfig) {
         if(d.precise) lastPrecise=t
         lastObservation=t
         val a=anchor
-        if(a==null || d.segmentStart) {
+        if(a==null || (d.segmentStart && c.algorithmVersion<3) ||
+            a.point.coordinateSystem!=p.point.coordinateSystem) {
             anchor=p;state=SamplingPolicy.Motion.UNKNOWN;movementFirst=null;movementCount=0
             stableSince=t;stableCount=if(d.precise)1 else 0
             return state
@@ -174,7 +183,8 @@ internal class TraceMotion(private val c: ExperimentConfig) {
         val outside=TraceGeometry.distance(a.point,p.point)>max(c.anchorRadiusM.toDouble(),(a.point.accuracyM+p.point.accuracyM).toDouble())
         val speed=p.point.speedMps ?: 0.0
         if(outside) {
-            if(movementFirst==null) { movementFirst=p;movementCount=1 }
+            if(c.algorithmVersion>=3) stableCount=0
+            if(movementFirst==null || (c.algorithmVersion>=3 && t-(movementFirst?.observedMs?:t)>evidenceWindowMs())) { movementFirst=p;movementCount=1 }
             else movementCount++
             if(movementCount>=c.movementCount && t-(movementFirst?.observedMs?:t)>=c.movementConfirmSeconds*1000L) {
                 state=if(d.precise && p.point.provider=="gps" && p.point.accuracyM<=c.highAccuracyM &&

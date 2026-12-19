@@ -130,7 +130,7 @@ class FootprintService : Service() {
                             motionSignals++
                             diagnostic("motion_signal")
                             policy.motionSignal(SystemClock.elapsedRealtime())
-                            if(config.algorithmVersion==2) traceMotion.hint()
+                            if(config.algorithmVersion>=2) traceMotion.hint()
                             evaluate()
                         }
                     }
@@ -191,7 +191,7 @@ class FootprintService : Service() {
             val now = SystemClock.elapsedRealtime()
             val (level, charging, low) = power(now)
             everCharging = everCharging || charging
-            if(config.algorithmVersion==2) {
+            if(config.algorithmVersion>=2) {
                 analysis.evaluate(now).forEach { handleDecision(it,now) }
                 traceMotion.expire(now)
                 policy.setMotion(traceMotion.state)
@@ -215,6 +215,13 @@ class FootprintService : Service() {
                     diagnostic("probe_end") {
                         put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration)
                         put("failedAttempts",policy.failureCount);put("nextProbeElapsedMs",policy.nextProbeAt)
+                        if(config.algorithmVersion>=3) {
+                            put("result",policy.lastResult?.outcome)
+                            put("directProvider",policy.lastResult?.actualProvider ?: JSONObject.NULL)
+                            put("directAccuracyM",policy.lastResult?.accuracyM ?: JSONObject.NULL)
+                            put("directLatencyMs",policy.lastResult?.latencyMs ?: JSONObject.NULL)
+                            put("providerHistory",providerHistory())
+                        }
                     }
                     lastActiveEnd = now
                 }
@@ -234,6 +241,7 @@ class FootprintService : Service() {
                         put("probeId",probes);put("request",desired.name);put("intervalMs",activeIntervalMs)
                         put("durationMs",duration ?: JSONObject.NULL);put("motion",policy.motion.name)
                         put("failedAttempts",policy.failureCount)
+                        if(config.algorithmVersion>=3) { put("selectionReason",policy.selectionReason);put("providerHistory",providerHistory()) }
                     }
                 }
             }
@@ -252,14 +260,18 @@ class FootprintService : Service() {
             return
         }
         val key = "${point.source}:${point.provider}:${point.elapsedNanos}"
-        if (!recent.add(key)) return
-        if (recent.size > 512) recent.remove(recent.first())
+        val duplicate = key in recent
+        if (duplicate && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
         try {
             val id = UUID.randomUUID().toString()
             val independent = passive && active == SamplingPolicy.Request.PASSIVE && now - lastActiveEnd >= 5_000
             val power=power(now)
             val candidate=TraceCandidate(id,point,now,age/1_000_000,independent,
-                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third)
+                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third,
+                !passive && active!=SamplingPolicy.Request.PASSIVE)
+            if(duplicate) { attributeDirect(candidate,duplicate=true);evaluate();return }
+            recent.add(key)
+            if (recent.size > 512) recent.remove(recent.first())
             val raw = JSONObject().apply {
                 put("schemaVersion", 1)
                 put("kind", "fix")
@@ -280,6 +292,7 @@ class FootprintService : Service() {
                 put("accuracyM", point.accuracyM.toDouble())
                 put("isMock", point.mock)
                 put("passiveCallback", passive)
+                if(config.algorithmVersion>=3) put("directActiveCallback",candidate.directActive)
                 put("independentPassiveCandidate", independent)
                 point.altitudeM?.let { put("altitudeM", it) }
                 point.speedMps?.let { put("speedMps", it) }
@@ -287,6 +300,7 @@ class FootprintService : Service() {
             }
             if (!collecting) return
             store.append(id, raw.toString())
+            attributeDirect(candidate,duplicate=false)
             accepted++
             maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
             lastAccepted = now
@@ -300,16 +314,30 @@ class FootprintService : Service() {
                     policy.goodFix(now, spatial.displacementExcess(point), point.speedMps, independent)
                 }
             }
-            if(config.algorithmVersion==2) {
+            if(config.algorithmVersion>=2) {
                 // Hints only: a single observation never finalizes credibility or changes motion.
-                if((candidate.probeId!=null || independent) && analysis.provisionalSupport(candidate)) {
-                    policy.supportedFix(now,candidate.probeId!=null,independent,false)
+                if((candidate.probeId!=null || independent || config.algorithmVersion>=3) && analysis.provisionalSupport(candidate)) {
+                    if(config.algorithmVersion>=3) policy.supportedFixV3(candidate.observedMs,false,candidate.directActive)
+                    else policy.supportedFix(now,candidate.probeId!=null,independent,false)
                     diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
                 }
                 analysis.offer(candidate).forEach { handleDecision(it,now) }
             }
         } catch (_: Exception) { fail("storage_failed"); return }
         evaluate()
+    }
+
+    private fun attributeDirect(candidate:TraceCandidate, duplicate:Boolean) {
+        if(config.algorithmVersion<3 || config.mode!=ExperimentConfig.Mode.ADAPTIVE ||
+            !candidate.directActive) return
+        val point=candidate.point
+        val usable=analysis.compatiblePrecise(candidate) &&
+            policy.directFix(candidate.observedMs,candidate.receivedMs,point.provider,point.accuracyM)
+        diagnostic("direct_callback") {
+            put("probeId",probes);put("request",active.name);put("provider",point.provider)
+            put("observationElapsedMs",candidate.observedMs);put("accuracyM",point.accuracyM.toDouble())
+            put("duplicateRaw",duplicate);put("usableForRequest",usable)
+        }
     }
 
     private fun power(now:Long):Triple<Int,Boolean,Boolean> {
@@ -359,12 +387,21 @@ class FootprintService : Service() {
         if(d.precise) {
             // Attribute success only to the request which actually produced this callback.
             val sameProbe=active!=SamplingPolicy.Request.PASSIVE && p.probeId==probes
-            if(p.independent || p.probeId!=null) {
+            if(config.algorithmVersion>=3) policy.supportedFixV3(p.observedMs,true,p.directActive && sameProbe)
+            else if(p.independent || p.probeId!=null) {
                 policy.supportedFix(p.receivedMs,sameProbe,p.independent && now-p.receivedMs<=
                     (config.confirmationSeconds+config.freshSeconds)*1000L,true)
             }
         }
         sampler.accept(d,state).forEach(::recordSelection)
+    }
+
+    private fun providerHistory() = JSONObject().apply {
+        policy.history().forEach { (request,h) -> put(request.name,JSONObject().apply {
+            put("attempts",h.attempts);put("successes",h.successes);put("consecutiveFailures",h.failures)
+            put("retryAtElapsedMs",h.retryAt);put("lastSuccessElapsedMs",h.lastSuccess ?: JSONObject.NULL)
+            put("accuracyM",h.accuracyM ?: JSONObject.NULL);put("latencyMs",h.latencyMs ?: JSONObject.NULL)
+        }) }
     }
 
     private fun publish(now: Long, level: Int, final: Boolean) {
@@ -392,6 +429,7 @@ class FootprintService : Service() {
                 put("uncertain",uncertain)
                 put("selected",selected)
                 put("diagnosticEvents",diagnosticCount)
+                if(config.algorithmVersion>=3) put("providerHistory",providerHistory())
                 put("androidSdk", Build.VERSION.SDK_INT)
                 put("modernRequestsEffective", config.useModernRequests && Build.VERSION.SDK_INT >= 31)
                 put("startEpochMs", startedEpoch)
@@ -461,7 +499,7 @@ class FootprintService : Service() {
                         put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration);put("reason","session_end")
                     }
                     active=SamplingPolicy.Request.PASSIVE
-                    if(config.algorithmVersion==2 && ::analysis.isInitialized) {
+                    if(config.algorithmVersion>=2 && ::analysis.isInitialized) {
                         analysis.evaluate(now,force=true).forEach { handleDecision(it,now) }
                         sampler.finish()?.let(::recordSelection)
                     }
