@@ -11,7 +11,7 @@ internal data class ExperimentConfig(
     val usePassive: Boolean = true,
     val useMotionSensor: Boolean = true,
     val wakeCheckSeconds: Int = 120,
-    val movingSeconds: Int = 20,
+    val movingSeconds: Int = 30,
     val fastSeconds: Int = 8,
     val stationarySeconds: Int = 180,
     val lowPowerSeconds: Int = 45,
@@ -20,19 +20,63 @@ internal data class ExperimentConfig(
     val networkProbeSeconds: Int = 20,
     val intervalSeconds: Int = 5,
     val accuracyM: Int = 50,
-    val anchorRadiusM: Int = 35,
+    val anchorRadiusM: Int = 60,
     val stableSeconds: Int = 120,
-    val fastSpeedMps: Int = 8
+    val fastSpeedMps: Int = 8,
+    val algorithmVersion: Int = 2,
+    val useGps: Boolean = true,
+    val useNetwork: Boolean = true,
+    val highAccuracyM: Int = 25,
+    val coarseAccuracyM: Int = 1000,
+    val freshSeconds: Int = 10,
+    val confirmationSeconds: Int = 30,
+    val maxLandSpeedMps: Int = 120,
+    val gapSeconds: Int = 180,
+    val stableCount: Int = 3,
+    val movementCount: Int = 2,
+    val movementConfirmSeconds: Int = 5,
+    val minSampleSeconds: Int = 5,
+    val sampleDistanceM: Int = 25,
+    val turnDegrees: Int = 35,
+    val simplifyToleranceM: Int = 25,
+    val initialBackoffSeconds: Int = 30,
+    val maxBackoffSeconds: Int = 300,
+    val backoffMultiplier: Int = 2,
+    val lowBatteryPercent: Int = 20,
+    val lowStationarySeconds: Int = 300,
+    val chargingStationarySeconds: Int = 180,
+    val boostCharging: Boolean = true,
+    val respectPowerSave: Boolean = true
 ) {
     enum class Mode { ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY }
     init {
         require(mode != Mode.PASSIVE_ONLY || usePassive)
+        require(mode != Mode.CONTINUOUS_GPS || useGps)
+        require(algorithmVersion in 1..2)
+        require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
+        require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
+        require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
+        require(stableCount in 2..10 && movementCount in 2..10 && movementConfirmSeconds in 1..60)
+        require(minSampleSeconds in 1..30 && sampleDistanceM in 5..200)
+        require(turnDegrees in 10..120 && simplifyToleranceM in 5..100)
+        require(initialBackoffSeconds in 5..120 && maxBackoffSeconds in initialBackoffSeconds..900 && backoffMultiplier in 1..4)
+        require(lowBatteryPercent in 5..50 && lowStationarySeconds in 30..900 && chargingStationarySeconds in 30..900)
         require(wakeCheckSeconds == 0 || wakeCheckSeconds in 60..900)
         require(movingSeconds in 5..120 && fastSeconds in 3..120 && stationarySeconds in 30..900)
         require(lowPowerSeconds in 5..300 && chargingSeconds in 3..120)
         require(gpsProbeSeconds in 5..120 && networkProbeSeconds in 5..120)
         require(intervalSeconds in 1..30 && accuracyM in 10..200 && anchorRadiusM in 10..200)
         require(stableSeconds in 30..600 && fastSpeedMps in 3..30)
+    }
+    fun label(): String = when (this) {
+        ExperimentConfig() -> "均衡 / Balanced"
+        precise() -> "高精度 / Precise"
+        economy() -> "省电 / Economy"
+        v1() -> "V1 Enhanced"
+        legacy() -> "V1 Legacy"
+        continuous() -> "持续 GPS / Continuous GPS"
+        passive() -> "纯被动 / Passive only"
+        else -> "自定义 / Custom"
     }
     fun json() = JSONObject().apply {
         put("mode", mode.name)
@@ -53,15 +97,43 @@ internal data class ExperimentConfig(
         put("anchorRadiusM", anchorRadiusM)
         put("stableSeconds", stableSeconds)
         put("fastSpeedMps", fastSpeedMps)
+        put("algorithmVersion", algorithmVersion)
+        put("useGps", useGps)
+        put("useNetwork", useNetwork)
+        put("highAccuracyM", highAccuracyM)
+        put("coarseAccuracyM", coarseAccuracyM)
+        put("freshSeconds", freshSeconds)
+        put("confirmationSeconds", confirmationSeconds)
+        put("maxLandSpeedMps", maxLandSpeedMps)
+        put("gapSeconds", gapSeconds)
+        put("stableCount", stableCount)
+        put("movementCount", movementCount)
+        put("movementConfirmSeconds", movementConfirmSeconds)
+        put("minSampleSeconds", minSampleSeconds)
+        put("sampleDistanceM", sampleDistanceM)
+        put("turnDegrees", turnDegrees)
+        put("simplifyToleranceM", simplifyToleranceM)
+        put("initialBackoffSeconds", initialBackoffSeconds)
+        put("maxBackoffSeconds", maxBackoffSeconds)
+        put("backoffMultiplier", backoffMultiplier)
+        put("lowBatteryPercent", lowBatteryPercent)
+        put("lowStationarySeconds", lowStationarySeconds)
+        put("chargingStationarySeconds", chargingStationarySeconds)
+        put("boostCharging", boostCharging)
+        put("respectPowerSave", respectPowerSave)
     }
     companion object {
-        fun legacy() = ExperimentConfig(useModernRequests = false, preferFused = false,
+        fun v1() = ExperimentConfig(algorithmVersion = 1, movingSeconds = 20, anchorRadiusM = 35)
+        fun legacy() = v1().copy(useModernRequests = false, preferFused = false,
             wakeCheckSeconds = 0, fastSeconds = 20)
+        fun precise() = ExperimentConfig(minSampleSeconds = 3, sampleDistanceM = 15, movingSeconds = 20)
+        fun economy() = ExperimentConfig(minSampleSeconds = 10, sampleDistanceM = 50, movingSeconds = 60)
+
         fun continuous() = ExperimentConfig(mode = Mode.CONTINUOUS_GPS, usePassive = false,
             useMotionSensor = false, preferFused = false, intervalSeconds = 5, wakeCheckSeconds = 0)
         fun passive() = ExperimentConfig(mode = Mode.PASSIVE_ONLY, useMotionSensor = false, wakeCheckSeconds = 0)
         fun parse(obj: JSONObject): ExperimentConfig {
-            val defaults = ExperimentConfig()
+            val defaults = if (obj.length() > 0 && !obj.has("algorithmVersion")) v1() else ExperimentConfig()
             val keys = defaults.json().keys().asSequence().toSet()
             require(obj.keys().asSequence().all { it in keys }) { "Unknown configuration field" }
             for (key in keys) {
@@ -93,7 +165,31 @@ internal data class ExperimentConfig(
                 obj.optInt("accuracyM", defaults.accuracyM),
                 obj.optInt("anchorRadiusM", defaults.anchorRadiusM),
                 obj.optInt("stableSeconds", defaults.stableSeconds),
-                obj.optInt("fastSpeedMps", defaults.fastSpeedMps)
+                obj.optInt("fastSpeedMps", defaults.fastSpeedMps),
+                algorithmVersion = obj.optInt("algorithmVersion", defaults.algorithmVersion),
+                useGps = obj.optBoolean("useGps", defaults.useGps),
+                useNetwork = obj.optBoolean("useNetwork", defaults.useNetwork),
+                highAccuracyM = obj.optInt("highAccuracyM", minOf(defaults.highAccuracyM,obj.optInt("accuracyM",defaults.accuracyM))),
+                coarseAccuracyM = obj.optInt("coarseAccuracyM", defaults.coarseAccuracyM),
+                freshSeconds = obj.optInt("freshSeconds", defaults.freshSeconds),
+                confirmationSeconds = obj.optInt("confirmationSeconds", defaults.confirmationSeconds),
+                maxLandSpeedMps = obj.optInt("maxLandSpeedMps", defaults.maxLandSpeedMps),
+                gapSeconds = obj.optInt("gapSeconds", defaults.gapSeconds),
+                stableCount = obj.optInt("stableCount", defaults.stableCount),
+                movementCount = obj.optInt("movementCount", defaults.movementCount),
+                movementConfirmSeconds = obj.optInt("movementConfirmSeconds", defaults.movementConfirmSeconds),
+                minSampleSeconds = obj.optInt("minSampleSeconds", defaults.minSampleSeconds),
+                sampleDistanceM = obj.optInt("sampleDistanceM", defaults.sampleDistanceM),
+                turnDegrees = obj.optInt("turnDegrees", defaults.turnDegrees),
+                simplifyToleranceM = obj.optInt("simplifyToleranceM", defaults.simplifyToleranceM),
+                initialBackoffSeconds = obj.optInt("initialBackoffSeconds", defaults.initialBackoffSeconds),
+                maxBackoffSeconds = obj.optInt("maxBackoffSeconds", defaults.maxBackoffSeconds),
+                backoffMultiplier = obj.optInt("backoffMultiplier", defaults.backoffMultiplier),
+                lowBatteryPercent = obj.optInt("lowBatteryPercent", defaults.lowBatteryPercent),
+                lowStationarySeconds = obj.optInt("lowStationarySeconds", defaults.lowStationarySeconds),
+                chargingStationarySeconds = obj.optInt("chargingStationarySeconds", defaults.chargingStationarySeconds),
+                boostCharging = obj.optBoolean("boostCharging", defaults.boostCharging),
+                respectPowerSave = obj.optBoolean("respectPowerSave", defaults.respectPowerSave)
             )
         }
         fun load(context: Context): ExperimentConfig = parse(JSONObject(

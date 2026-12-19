@@ -15,25 +15,31 @@ import java.io.Writer
 
 /** App-private, encrypted L0 observations. No cache eviction or cloud writes. */
 internal class FootprintStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE fixes (id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, payload BLOB NOT NULL)")
+        createDiagnostics(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("No destructive migration")
+        check(oldVersion==1 && newVersion==2) { "No destructive migration" }
+        createDiagnostics(db)
     }
 
-    fun count(): Long = readableDatabase.rawQuery("SELECT COUNT(*) FROM fixes", null).use {
+    private fun createDiagnostics(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE diagnostics (id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, payload BLOB NOT NULL)")
+    }
+    private fun count(table:String): Long = readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null).use {
         check(it.moveToFirst())
         it.getLong(0)
     }
 
+    fun count()=count("fixes")
     private val key: SecretKey by lazy {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = store.getKey(KEY_ALIAS, null)
         if (existing != null) existing as SecretKey
         else {
-            check(count() == 0L) { "Existing observations have no key" }
+            check(count() == 0L && count("diagnostics")==0L) { "Existing observations have no key" }
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
                 init(KeyGenParameterSpec.Builder(KEY_ALIAS,
                     KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -44,12 +50,14 @@ internal class FootprintStore(context: Context) :
         }
     }
 
-    fun append(id: String, json: String) {
+    fun append(id: String, json: String)=append("fixes",id,json)
+    fun appendDiagnostic(id: String,json:String)=append("diagnostics",id,json)
+    private fun append(table:String,id: String, json: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD(id.toByteArray(Charsets.UTF_8))
         val payload = cipher.doFinal(json.toByteArray(Charsets.UTF_8))
-        writableDatabase.insertOrThrow("fixes", null, ContentValues().apply {
+        writableDatabase.insertOrThrow(table, null, ContentValues().apply {
             put("id", id)
             put("nonce", cipher.iv)
             put("payload", payload)
@@ -58,7 +66,11 @@ internal class FootprintStore(context: Context) :
 
     /** Explicit user export only; the database remains encrypted. */
     fun exportJsonLines(writer: Writer) {
-        readableDatabase.rawQuery("SELECT id, nonce, payload FROM fixes ORDER BY rowid", null).use { rows ->
+        exportTable(writer,"fixes")
+        exportTable(writer,"diagnostics")
+    }
+    private fun exportTable(writer:Writer,table:String) {
+        readableDatabase.rawQuery("SELECT id, nonce, payload FROM $table ORDER BY rowid", null).use { rows ->
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             while (rows.moveToNext()) {
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, rows.getBlob(1)))

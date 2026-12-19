@@ -9,7 +9,7 @@ class SamplingPolicyTest {
         gps: Boolean = true, network: Boolean = true) = tick(t, charging, low, gps, network)
 
     @Test fun activeProbeStopsAfterGoodFixAndIndependentPassiveKeepsItOff() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         assertEquals(Request.GPS, p.tickAt(0))
         p.goodFix(5_000, null, null, false)
         assertEquals(Request.PASSIVE, p.tickAt(5_000))
@@ -21,7 +21,7 @@ class SamplingPolicyTest {
     }
 
     @Test fun noFixEndsGpsProbeAndTriesNetwork() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         assertEquals(Request.GPS, p.tickAt(0))
         assertEquals(Request.PASSIVE, p.tickAt(30_000))
         assertEquals(Request.PASSIVE, p.tickAt(34_000))
@@ -32,7 +32,7 @@ class SamplingPolicyTest {
     }
 
     @Test fun stationaryEvidenceRequiresTimeAndMotionOverridesFreshness() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         p.goodFix(0, -5.0, 0.0, true)
         p.goodFix(60_000, -5.0, 0.0, true)
         p.goodFix(120_000, -5.0, 0.0, true)
@@ -43,7 +43,7 @@ class SamplingPolicyTest {
     }
 
     @Test fun stationaryNetworkFailureFallsBackToGps() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         p.goodFix(0, -5.0, 0.0, true)
         p.goodFix(60_000, -5.0, 0.0, true)
         p.goodFix(120_000, -5.0, 0.0, true)
@@ -53,8 +53,8 @@ class SamplingPolicyTest {
     }
 
     @Test fun chargingAndLowPowerUseDifferentFreshnessTargets() {
-        val charged = SamplingPolicy(0)
-        val low = SamplingPolicy(0)
+        val charged = SamplingPolicy(0, ExperimentConfig.v1())
+        val low = SamplingPolicy(0, ExperimentConfig.v1())
         charged.goodFix(0, null, null, true)
         low.goodFix(0, null, null, true)
         assertEquals(Request.GPS, charged.tickAt(10_000, charging = true))
@@ -63,7 +63,7 @@ class SamplingPolicyTest {
     }
 
     @Test fun adaptiveFallsBackToNativeFusedBeforeNetworkAndSupportsDisablingIt() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         assertEquals(Request.GPS, p.tick(0, false, false, true, true, true))
         assertEquals(Request.PASSIVE, p.tick(30_000, false, false, true, true, true))
         assertEquals(Request.FUSED, p.tick(35_000, false, false, true, true, true))
@@ -74,7 +74,7 @@ class SamplingPolicyTest {
     }
 
     @Test fun controlsAndFastMovementHaveDifferentCadences() {
-        val fast = SamplingPolicy(0)
+        val fast = SamplingPolicy(0, ExperimentConfig.v1())
         fast.goodFix(0, 10.0, 12.0, true)
         assertEquals(SamplingPolicy.Motion.FAST, fast.motion)
         assertEquals(Request.GPS, fast.tickAt(9_000))
@@ -102,7 +102,7 @@ class SamplingPolicyTest {
     fun invalidConfigIsRejected() { ExperimentConfig(intervalSeconds = 0) }
 
     @Test fun missingProvidersNeverStartUnavailableRequest() {
-        val p = SamplingPolicy(0)
+        val p = SamplingPolicy(0, ExperimentConfig.v1())
         assertEquals(Request.PASSIVE, p.tickAt(0, gps = false, network = false))
         assertEquals(Request.NETWORK, p.tickAt(5_000, gps = false))
         assertEquals(Request.PASSIVE, p.tickAt(10_000, gps = false, network = false))

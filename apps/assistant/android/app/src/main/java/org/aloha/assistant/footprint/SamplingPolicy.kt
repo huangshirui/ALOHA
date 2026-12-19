@@ -14,6 +14,10 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     private var nextProbe = startedAt
     private var lastActiveEnd = startedAt - 5_000
     private var failures = 0
+    private var provisionalAt: Long? = null
+    val failureCount get() = failures
+    val nextProbeAt get() = nextProbe
+
     private var probeHadGoodFix = false
     private val failedProviders = mutableSetOf<Request>()
     private var stableSince: Long? = null
@@ -55,7 +59,26 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         }
     }
 
-    private fun freshness(charging: Boolean, lowPower: Boolean): Long = 1000L * when {
+    /** V2: delayed confirmed motion evidence is separate from provisional probe freshness. */
+    fun setMotion(value: Motion) { motion = value }
+    fun supportedFix(receivedAt: Long, currentProbe: Boolean, independent: Boolean, confirmed: Boolean) {
+        if (confirmed) lastGood = maxOf(lastGood ?: receivedAt, receivedAt)
+        else provisionalAt = maxOf(provisionalAt ?: receivedAt, receivedAt)
+        if (currentProbe && request != Request.PASSIVE) probeHadGoodFix = true
+        if (independent && request == Request.PASSIVE) {
+            failures = 0
+            failedProviders.clear()
+            nextProbe = minOf(nextProbe,receivedAt)
+        }
+    }
+    private fun freshness(charging: Boolean, lowPower: Boolean): Long = 1000L * if(config.algorithmVersion==2) when {
+        motion==Motion.STATIONARY -> if(lowPower) config.lowStationarySeconds
+            else if(charging && config.boostCharging) config.chargingStationarySeconds else config.stationarySeconds
+        lowPower -> config.lowPowerSeconds
+        charging && config.boostCharging -> config.chargingSeconds
+        motion==Motion.FAST -> config.fastSeconds
+        else -> config.movingSeconds
+    } else when {
         motion == Motion.STATIONARY -> if (charging) minOf(config.stationarySeconds, 120)
             else if (lowPower) maxOf(config.stationarySeconds, 300) else config.stationarySeconds
         charging -> config.chargingSeconds
@@ -65,8 +88,13 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     }
 
     fun motionSignal(now: Long) {
-        movement(now)
-        urgent = true
+        if(config.algorithmVersion==1) {
+            movement(now)
+            urgent = true
+        } else if(motion==Motion.STATIONARY) {
+            motion=Motion.UNKNOWN
+            urgent=true
+        }
     }
 
     fun tick(now: Long, charging: Boolean, lowPower: Boolean, gps: Boolean, network: Boolean,
@@ -77,9 +105,10 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
             return request
         }
         val available = setOfNotNull(
-            Request.GPS.takeIf { gps }, Request.NETWORK.takeIf { network },
+            Request.GPS.takeIf { gps && config.useGps }, Request.NETWORK.takeIf { network && config.useNetwork },
             Request.FUSED.takeIf { fused && config.preferFused })
-        val fresh = lastGood?.let { now - it <= freshness(charging, lowPower) } ?: false
+        val latest = if(config.algorithmVersion==2) listOfNotNull(lastGood,provisionalAt).maxOrNull() else lastGood
+        val fresh = latest?.let { now - it <= freshness(charging, lowPower) } ?: false
         if (request != Request.PASSIVE) {
             val limit = requireNotNull(durationMs(request))
             if (request !in available || now - since >= limit || (probeHadGoodFix && now - since >= 5_000)) {
@@ -88,9 +117,14 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                     failedProviders.clear()
                     nextProbe = now + 5_000
                 } else {
-                    failures = minOf(4, failures + 1)
+                    failures = minOf(if(config.algorithmVersion==2) 30 else 4, failures + 1)
                     failedProviders.add(request)
-                    nextProbe = now + (5_000L shl (failures - 1))
+                    nextProbe = now + if(config.algorithmVersion==1) (5_000L shl (failures - 1))
+                    else {
+                        var seconds=config.initialBackoffSeconds.toLong()
+                        repeat(failures-1) { seconds=minOf(config.maxBackoffSeconds.toLong(),seconds*config.backoffMultiplier) }
+                        seconds*1000L
+                    }
                 }
                 request = Request.PASSIVE
                 lastActiveEnd = now

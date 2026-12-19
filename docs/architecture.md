@@ -287,8 +287,6 @@ cloud sync, boot recovery or maps. The Footprint validation build has an
 ALOHA-owned adaptive sampling policy with replaceable local positioning, motion
 and software boundary-evidence contracts. Native Android is the initial adapter;
 optional third-party adapters may replace or supplement these capabilities, not
-own the L0 observations or scheduling policy. A per-session runtime configuration
-and local diagnostics/export support device experiments; effectiveness remains
-unverified. This is not a new
+own the L0 observations or scheduling policy. A per-session runtime configuration and local diagnostics/export support device experiments. The second validation algorithm separates provisional scheduling evidence, delayed consistency assessments and derived sample selection from immutable L0 observations. Coarse evidence may inform movement but cannot prove a precise route or stop; gaps form separate segments. The encrypted diagnostics table is additive to the raw store. No third-party adapter or production service boundary is changed. Effectiveness, migration and energy impact require device validation. This is not a new
 deployable PWA surface and does not activate or modify any production route.
 See [Android development baseline](../apps/assistant/android/README.md).

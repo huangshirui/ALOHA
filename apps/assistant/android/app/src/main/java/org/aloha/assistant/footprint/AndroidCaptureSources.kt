@@ -41,7 +41,8 @@ internal class AndroidPositionSource(
     }
     override fun available(): Set<SamplingPolicy.Request> {
         val providers = manager.getProviders(true)
-        return SamplingPolicy.Request.entries.filter { it != SamplingPolicy.Request.PASSIVE && provider(it) in providers }.toSet()
+        return SamplingPolicy.Request.entries.filter { it != SamplingPolicy.Request.PASSIVE && provider(it) in providers &&
+            (it != SamplingPolicy.Request.GPS || config.useGps) && (it != SamplingPolicy.Request.NETWORK || config.useNetwork) }.toSet()
     }
     private fun provider(request: SamplingPolicy.Request) = when (request) {
         SamplingPolicy.Request.GPS -> LocationManager.GPS_PROVIDER

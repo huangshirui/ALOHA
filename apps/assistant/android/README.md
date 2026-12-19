@@ -71,44 +71,87 @@ change, rebuild or reinstall for parameter/preset comparisons.
 
 | Preset | Purpose |
 | --- | --- |
-| Enhanced (default) | Modern bounded requests, native fused candidate, passive, motion sensor, fast cadence, 120 s best-effort wake check |
-| Legacy | Approximate previous adaptive baseline (not a bit-identical historical binary): old request API, GPS/network only, no wake check, equal moving/fast target |
-| Continuous GPS | Active GPS reference, 5 s requested interval; no passive/motion/wake supplement; intentionally power-hungry |
-| Passive only | No active probes; only fixes delivered from other/system requests |
+| Balanced (V2 default) | 5 s derived minimum / 25 m target / 30 s moving target |
+| Precise | 3 s / 15 m / 20 s |
+| Economy | 10 s / 50 m / 60 s |
+| V1 Enhanced | Original adaptive policy and parameters (0.2.0-dev reference); extra diagnostic writes in this build mean it is not an identical energy baseline |
+| V1 Legacy | Previous old-API approximation, no wake check, no native fused |
+| Continuous GPS | Active GPS reference, 5 s requested interval, no passive/motion/wake supplement |
+| Passive only | No active probes |
 
-All config keys and defaults (seconds unless otherwise noted):
+A saved pre-V2 config without algorithmVersion loads as V1, preserving its
+existing fields. Select Balanced to switch explicitly after upgrading.
+Current/last session and next preset are labelled independently. Select Edit current
+to edit a custom JSON; import/export configuration JSON through the document
+picker. Presets are frozen on starting a session; selecting a preset and saving
+restores its defaults. JSON has strict key/type/range validation.
 
-| Key | Default | Meaning |
+| Key | V2 default | Meaning |
 | --- | --- | --- |
+| algorithmVersion | 2 | 1 selects original scheduling; V2 analysis fields are inactive for V1 |
 | mode | ADAPTIVE | ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY |
-| useModernRequests | true | API 31+ bounded LocationRequest |
-| preferFused | true | Include native fused as a stationary/fallback candidate if available |
-| usePassive | true | Subscribe to passive locations |
-| useMotionSensor | true | Arm significant-motion trigger in adaptive mode |
-| wakeCheckSeconds | 120 | Inexact wake check; 0 disables, 60–900 otherwise |
-| movingSeconds | 20 | Moving/unknown freshness target |
-| fastSeconds | 8 | Fast motion freshness target |
-| stationarySeconds | 180 | Stationary freshness target; adjusted for charging/low power |
-| lowPowerSeconds | 45 | Moving/unknown/fast freshness in battery saver or <=20% |
-| chargingSeconds | 8 | Moving/unknown/fast freshness while plugged in |
-| gpsProbeSeconds | 30 | Maximum requested GPS probe time |
-| networkProbeSeconds | 20 | Maximum requested network/fused probe time |
-| intervalSeconds | 5 | Active requested interval (<=2 s while charging in adaptive mode) |
-| accuracyM | 50 | Policy eligibility threshold in metres; worse valid fixes still stored |
-| anchorRadiusM | 35 | Minimum anchor radius in metres (also accounts for accuracy) |
-| stableSeconds | 120 | Stationary evidence span, at least 3 observations |
-| fastSpeedMps | 8 | Reported speed threshold in m/s |
+| useGps / useNetwork / preferFused | true / true / true | Enable active source candidates; passive can still receive locations from these providers |
+| useModernRequests / usePassive / useMotionSensor | true / true / true | Bounded API31+ requests, passive subscription, motion cue |
+| wakeCheckSeconds | 120 | Best-effort check; 0 disables |
+| movingSeconds / fastSeconds / stationarySeconds | 30 / 8 / 180 | Moving/fast/still freshness or derived time targets |
+| lowPowerSeconds / chargingSeconds | 45 / 8 | Moving freshness/time targets |
+| gpsProbeSeconds / networkProbeSeconds | 30 / 20 | Requested GPS / network or fused duration |
+| intervalSeconds | 5 | Active request interval (2s while moving/charging if boost enabled) |
+| highAccuracyM / accuracyM / coarseAccuracyM | 25 / 50 / 1000 | Accuracy strata in metres; not proof of credibility |
+| freshSeconds / confirmationSeconds | 10 / 30 | Eligibility age and delayed confirmation window |
+| maxLandSpeedMps / gapSeconds | 120 / 180 | Feasibility upper bound adjusted for accuracy; gap starts new segment; land mode, not aircraft |
+| anchorRadiusM / stableSeconds / stableCount | 60 / 120 / 3 | Stationary spatial threshold (also accounts for uncertainty), span and count |
+| movementCount / movementConfirmSeconds / fastSpeedMps | 2 / 5 / 8 | Movement evidence count/span; speed in m/s (supplementary) |
+| minSampleSeconds / sampleDistanceM | 5 / 25 | Derived minimum interval and distance target |
+| turnDegrees / simplifyToleranceM | 35 / 25 | Derived turn and local geometry correction thresholds |
+| initialBackoffSeconds / maxBackoffSeconds / backoffMultiplier | 30 / 300 / 2 | Sequential failure backoff |
+| lowBatteryPercent / respectPowerSave | 20 / true | Low-power threshold and system saver response |
+| lowStationarySeconds / chargingStationarySeconds | 300 / 180 | Stationary freshness/time targets |
+| boostCharging | true | Boost moving requests when plugged; no default stationary acceleration |
 
-Timing targets are not delivery guarantees. For a controlled ablation, copy
-Enhanced, toggle one setting only (e.g. useMotionSensor, preferFused,
-useModernRequests, usePassive or wakeCheckSeconds), and keep all other
-conditions constant. Changing the provider/SDK binary itself needs a future
-adapter build; existing presets do not install SDKs.
+### V2 analysis and collection / 第二版算法
+
+- Accepted raw observations are stored immediately, unchanged. Invalid/stale
+  and duplicate gates remain the original L0 admission rules. V2 evaluates
+  fresh nonmock observations using an on-device bounded (max 256 candidates)
+  weighted feasible-path window and a prior trusted anchor. Default 30s lag;
+  5s evaluation cadence when scheduled; forced session-end/pressure decisions
+  record incomplete confirmation windows. Precision is not ground truth.
+  Long gaps create new segments rather than fabricated route links.
+- Two recent consistent precise observations may provisionally satisfy freshness
+  or a current probe. These hints are separate from delayed assessments and
+  don't establish a movement state. Motion/stop confirmation uses spatial
+  evidence and elapsed time; coarse points may provide coarse displacement
+  evidence but cannot establish stationary by themselves. Sensor triggers are
+  hints, not proof. Weak precise signal backs off sequential requests, capped
+  at 300s by default. New code must be tested on device; background delivery
+  and actual battery savings are not guaranteed.
+- Derived precise-point selection uses temporal/distance targets, turning and
+  local geometry correction. Mandatory endpoints/corrections can break minimum
+  time. Streaming geometry correction is NOT a global RDP error bound, and
+  gaps may exceed targets when no location is delivered. Coarse credible points
+  remain separately identifiable. All accepted L0 points (including passive
+  high-frequency callbacks) and diagnostic events remain stored/exported.
+  This experiment does not throttle the passive subscription itself.
+- Explicit diagnostics are always enabled in validation to support full replay;
+  no switch for dropping raw data or disabling event history. All additions are
+  encrypted in a separate SQLite table. Database version 1 -> 2 only creates
+  the diagnostics table; existing fixes, Keystore alias and session reports are
+  retained. Back up via full export before updating. Same application ID and
+  signing key needed; downgrade to V1 APK is not supported after DB migration.
+- The V2 eligible-path implementation is a bounded streaming candidate, not the
+  full-session offline reference; it can mark correct fixes uncertain or admit
+  bad ones. The device's correctness, motion classification, and battery
+  impact require further experiments. Native source only; no SDK dependency.
+
+Timing targets are not delivery guarantees. For controlled comparisons, copy
+Balanced, change one parameter, save, then start a new session. A new source
+adapter still requires a new build.
 
 ## Validation procedure / 实机验证
 
 1. Grant precise location and notifications (Android 13+), enable system
-   location, enter Footprint, select Enhanced, tap Start again after permission
+   location, enter Footprint, select Balanced (V2), tap Start again after permission
    prompts. Verify foreground notification and local record count increasing
    outdoors. Stop from app or notification; refresh, wait for "stopped",
    and confirm the count stays unchanged. Switch config, start another session.
@@ -119,7 +162,7 @@ adapter build; existing presets do not install SDKs.
    stop, OS process kill and reboot (must not silently resume at this stage).
    Record approximate start/end, known stops and mode manually. Do not use the
    phone or interact with the test controls while driving.
-3. Run Enhanced first, then Legacy, Continuous GPS and Passive only on comparable
+3. Run Balanced first, then V1 Enhanced, Continuous GPS and Passive only on comparable
    routes/conditions. Continuously recording, not recording at all, and
    passive-only are different controls. For battery compare matched 8–24 h
    blocks without USB/charging, same device/OS, screen, other usage, network,
@@ -134,8 +177,16 @@ adapter build; existing presets do not install SDKs.
    + raw fixes via Android's document picker to an explicitly chosen private
    local destination. JSONL contains one object per line; kind=session contains
    frozen config + timestamps + metrics and checkpoints; kind=fix contains
-   raw data (old raw records may lack kind/sessionId). Each new fix references
-   its sessionId. Export includes all sessions/observations, is plaintext,
+   raw data (old raw records may lack kind/sessionId). kind=event contains
+   schemaVersion=2 diagnostic rows: session start/end, provider availability,
+   power, motion cue/state, wake checks, probe start/end, rejection,
+   provisional support, fix assessment and sample selection. Events refer to
+   sessionId and fixId/probeId where applicable. Raw records also contain
+   reception elapsed time, age and active probe ID; active probe ID is
+   subscription overlap, not proof of causal provider attribution. Parse all
+   rows by kind and join by ID, not by file order. Interrupted sessions can
+   lack final assessments. Export includes all sessions/observations/events,
+   is plaintext,
    and must be protected; report-only excludes coordinates. Do not put either
    in a public PR, CI or issue. Export is not a backup/restore system.
 6. Interpret metrics: accepted/good/passive-only candidate counts, accuracy

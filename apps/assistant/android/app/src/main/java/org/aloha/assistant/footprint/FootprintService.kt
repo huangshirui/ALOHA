@@ -35,6 +35,19 @@ class FootprintService : Service() {
     private lateinit var motion: MotionSource
     private lateinit var spatial: BoundaryEvidence
     private lateinit var sessionId: String
+    private lateinit var analysis: TraceAnalysis
+    private lateinit var traceMotion: TraceMotion
+    private lateinit var sampler: TraceSampler
+    private var confirmedPrecise=0L
+    private var confirmedCoarse=0L
+    private var uncertain=0L
+    private var selected=0L
+    private var diagnosticCount=0L
+    private var lastPower: Triple<Int,Boolean,Boolean>?=null
+    private var lastPowerCheck=0L
+    private var lastMotion=SamplingPolicy.Motion.UNKNOWN
+    private var activeIntervalMs=0L
+
     @Volatile private var collecting = false
     private val recent = LinkedHashSet<String>()
     private var active = SamplingPolicy.Request.PASSIVE
@@ -104,6 +117,10 @@ class FootprintService : Service() {
                     startBattery = battery().first
                     sessionId = UUID.randomUUID().toString()
                     policy = SamplingPolicy(started, config)
+                    analysis=TraceAnalysis(config)
+                    traceMotion=TraceMotion(config)
+                    sampler=TraceSampler(config)
+                    diagnostic("session_start") { put("config",config.json());put("algorithmVersion",config.algorithmVersion) }
                     spatial = SpatialEvidence(config.anchorRadiusM)
                     lastActiveEnd = started - 5_000
                     position = AndroidPositionSource(requireNotNull(getSystemService(LocationManager::class.java)),
@@ -111,7 +128,9 @@ class FootprintService : Service() {
                     motion = AndroidMotionSource(requireNotNull(getSystemService(SensorManager::class.java)), handler) {
                         if (collecting) {
                             motionSignals++
+                            diagnostic("motion_signal")
                             policy.motionSignal(SystemClock.elapsedRealtime())
+                            if(config.algorithmVersion==2) traceMotion.hint()
                             evaluate()
                         }
                     }
@@ -123,6 +142,7 @@ class FootprintService : Service() {
                                 try {
                                     if (collecting) {
                                         wakeChecks++
+                                        diagnostic("wake_check")
                                         evaluate()
                                         scheduleWake()
                                     }
@@ -169,28 +189,52 @@ class FootprintService : Service() {
                 return
             }
             val now = SystemClock.elapsedRealtime()
-            val (level, charging) = battery()
+            val (level, charging, low) = power(now)
             everCharging = everCharging || charging
-            val low = (level in 0..20) || (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)
-            available = position.available()
+            if(config.algorithmVersion==2) {
+                analysis.evaluate(now).forEach { handleDecision(it,now) }
+                traceMotion.expire(now)
+                policy.setMotion(traceMotion.state)
+            }
+            if(policy.motion!=lastMotion) {
+                diagnostic("motion_state") { put("from",lastMotion.name);put("to",policy.motion.name) }
+                lastMotion=policy.motion
+            }
+            val discovered=position.available()
+            if(discovered!=available) {
+                diagnostic("providers") { put("available",org.json.JSONArray(discovered.map { it.name })) }
+                available=discovered
+            }
             val desired = policy.tick(now, charging, low, SamplingPolicy.Request.GPS in available,
                 SamplingPolicy.Request.NETWORK in available, SamplingPolicy.Request.FUSED in available)
             if (desired != active) {
                 if (active != SamplingPolicy.Request.PASSIVE) {
                     position.stopActive()
-                    activeMs += currentActiveMs(now)
+                    val duration=currentActiveMs(now)
+                    activeMs += duration
+                    diagnostic("probe_end") {
+                        put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration)
+                        put("failedAttempts",policy.failureCount);put("nextProbeElapsedMs",policy.nextProbeAt)
+                    }
                     lastActiveEnd = now
                 }
                 active = SamplingPolicy.Request.PASSIVE
                 if (desired != SamplingPolicy.Request.PASSIVE && collecting) {
                     val duration = policy.durationMs(desired)
-                    val interval = if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE)
+                    val interval = if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE &&
+                        (config.algorithmVersion==1 || (config.boostCharging && !low && policy.motion!=SamplingPolicy.Motion.STATIONARY)))
                         minOf(2, config.intervalSeconds) else config.intervalSeconds
                     position.startActive(desired, interval * 1000L, duration)
                     active = desired
                     activeSince = now
                     activeLimit = duration.takeIf { config.useModernRequests && Build.VERSION.SDK_INT >= 31 }
                     probes++
+                    activeIntervalMs=interval*1000L
+                    diagnostic("probe_start") {
+                        put("probeId",probes);put("request",desired.name);put("intervalMs",activeIntervalMs)
+                        put("durationMs",duration ?: JSONObject.NULL);put("motion",policy.motion.name)
+                        put("failedAttempts",policy.failureCount)
+                    }
                 }
             }
             publish(now, level, false)
@@ -203,6 +247,8 @@ class FootprintService : Service() {
         val age = SystemClock.elapsedRealtimeNanos() - point.elapsedNanos
         if (!FixQuality.accepts(point.latitude, point.longitude, point.accuracyM, age)) {
             rejected++
+            runCatching { diagnostic("fix_rejected") { put("reason","invalid_or_stale");put("provider",point.provider);put("ageMs",age/1_000_000) } }
+                .onFailure { fail("storage_failed") }
             return
         }
         val key = "${point.source}:${point.provider}:${point.elapsedNanos}"
@@ -211,6 +257,9 @@ class FootprintService : Service() {
         try {
             val id = UUID.randomUUID().toString()
             val independent = passive && active == SamplingPolicy.Request.PASSIVE && now - lastActiveEnd >= 5_000
+            val power=power(now)
+            val candidate=TraceCandidate(id,point,now,age/1_000_000,independent,
+                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third)
             val raw = JSONObject().apply {
                 put("schemaVersion", 1)
                 put("kind", "fix")
@@ -218,6 +267,9 @@ class FootprintService : Service() {
                 put("sessionId", sessionId)
                 put("observedAtEpochMs", point.epochMs)
                 put("receivedAtEpochMs", System.currentTimeMillis())
+                put("receivedElapsedMs", now)
+                put("ageMs", age/1_000_000)
+                put("activeProbeId",candidate.probeId ?: JSONObject.NULL)
                 put("receivedZoneId", ZoneId.systemDefault().id)
                 put("elapsedRealtimeNanos", point.elapsedNanos)
                 put("source", point.source)
@@ -241,15 +293,78 @@ class FootprintService : Service() {
             if (independent) passiveOnly++
             if (point.accuracyM <= 25) within25++
             if (point.accuracyM <= 100) within100++
-            if (!point.mock && point.accuracyM <= config.accuracyM && age in 0L..10_000_000_000L) {
+            if (!point.mock && point.accuracyM <= config.accuracyM && age in 0L..(if(config.algorithmVersion==1)10 else config.freshSeconds)*1_000_000_000L) {
                 good++
                 // Echoes around our own probe end remain raw but cannot extend freshness.
-                if (active != SamplingPolicy.Request.PASSIVE || independent) {
+                if (config.algorithmVersion==1 && (active != SamplingPolicy.Request.PASSIVE || independent)) {
                     policy.goodFix(now, spatial.displacementExcess(point), point.speedMps, independent)
                 }
             }
+            if(config.algorithmVersion==2) {
+                // Hints only: a single observation never finalizes credibility or changes motion.
+                if((candidate.probeId!=null || independent) && analysis.provisionalSupport(candidate)) {
+                    policy.supportedFix(now,candidate.probeId!=null,independent,false)
+                    diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
+                }
+                analysis.offer(candidate).forEach { handleDecision(it,now) }
+            }
         } catch (_: Exception) { fail("storage_failed"); return }
         evaluate()
+    }
+
+    private fun power(now:Long):Triple<Int,Boolean,Boolean> {
+        val previous=lastPower
+        if(previous!=null && now-lastPowerCheck<5_000) return previous
+        val (level,charging)=battery()
+        val low=if(config.algorithmVersion==1) level in 0..20 || getSystemService(PowerManager::class.java)?.isPowerSaveMode==true
+            else level in 0..config.lowBatteryPercent || (config.respectPowerSave && getSystemService(PowerManager::class.java)?.isPowerSaveMode==true)
+        val current=Triple(level,charging,low)
+        if(current!=previous) diagnostic("power_state") { put("batteryPercent",level);put("charging",charging);put("lowPower",low) }
+        lastPower=current;lastPowerCheck=now
+        return current
+    }
+
+    private fun diagnostic(type:String, fields:JSONObject.()->Unit={}) {
+        if(!::sessionId.isInitialized) return
+        val id=UUID.randomUUID().toString()
+        val row=JSONObject().apply {
+            put("schemaVersion",2);put("kind","event");put("event",type);put("id",id)
+            put("sessionId",sessionId);put("epochMs",System.currentTimeMillis())
+            put("elapsedMs",SystemClock.elapsedRealtime());fields()
+        }
+        store.appendDiagnostic(id,row.toString())
+        diagnosticCount++
+    }
+
+    private fun recordSelection(selection:TraceSampler.Selected) {
+        selected++
+        diagnostic("sample_selected") {
+            put("fixId",selection.candidate.id);put("reason",selection.reason)
+        }
+    }
+
+    private fun handleDecision(d:TraceAnalysis.Decision, now:Long) {
+        val p=d.candidate
+        when {
+            d.precise -> confirmedPrecise++
+            d.credible -> confirmedCoarse++
+            else -> uncertain++
+        }
+        val state=traceMotion.accept(d)
+        diagnostic("fix_assessment") {
+            put("fixId",p.id);put("quality",d.quality.name);put("reason",d.reason)
+            put("fullWindow",d.fullWindow);put("segmentStart",d.segmentStart);put("motion",state.name)
+            put("observationElapsedMs",p.observedMs);put("receivedElapsedMs",p.receivedMs)
+        }
+        if(d.precise) {
+            // Attribute success only to the request which actually produced this callback.
+            val sameProbe=active!=SamplingPolicy.Request.PASSIVE && p.probeId==probes
+            if(p.independent || p.probeId!=null) {
+                policy.supportedFix(p.receivedMs,sameProbe,p.independent && now-p.receivedMs<=
+                    (config.confirmationSeconds+config.freshSeconds)*1000L,true)
+            }
+        }
+        sampler.accept(d,state).forEach(::recordSelection)
     }
 
     private fun publish(now: Long, level: Int, final: Boolean) {
@@ -257,18 +372,26 @@ class FootprintService : Service() {
         val total = (now - started).coerceAtLeast(1)
         val requested = activeMs + currentActiveMs(now)
         val gap = maxOf(maxGapMs, now - (lastAccepted ?: started))
-        diagnostics = "Mode: ${config.mode} / Motion: ${policy.motion} / Request: $active\n" +
+        diagnostics = "Active: ${config.label()} / V${config.algorithmVersion} / Mode: ${config.mode} / Motion: ${policy.motion} / Request: $active\n" +
             "Session: ${total / 1000}s / requested: ${requested / 1000}s (${requested * 100 / total}%)\n" +
             "Accepted: $accepted / good: $good / passive-only: $passiveOnly / rejected: $rejected\n" +
             "Accuracy <=25m: $within25 / <=100m: $within100 / max gap: ${gap / 1000}s\n" +
             "Battery: $startBattery% → $level% / charging seen: $everCharging\n" +
             "Providers: $available / motion sensor: ${::motion.isInitialized && motion.armed}\n" +
-            "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks"
+            "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks\n" +
+            "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected"
         if (final || now - lastCheckpoint >= 30_000 || lastCheckpoint == 0L) {
             val report = JSONObject().apply {
                 put("kind", "session")
                 put("sessionId", sessionId)
                 put("config", config.json())
+                put("configLabel",config.label())
+                put("algorithmVersion",config.algorithmVersion)
+                put("confirmedPrecise",confirmedPrecise)
+                put("confirmedCoarse",confirmedCoarse)
+                put("uncertain",uncertain)
+                put("selected",selected)
+                put("diagnosticEvents",diagnosticCount)
                 put("androidSdk", Build.VERSION.SDK_INT)
                 put("modernRequestsEffective", config.useModernRequests && Build.VERSION.SDK_INT >= 31)
                 put("startEpochMs", startedEpoch)
@@ -328,10 +451,24 @@ class FootprintService : Service() {
             wakeIntent?.let { runCatching { getSystemService(AlarmManager::class.java)?.cancel(it); it.cancel() } }
             if (::position.isInitialized) runCatching { position.close() }
             if (::motion.isInitialized) runCatching { motion.close() }
-            activeMs += currentActiveMs(SystemClock.elapsedRealtime())
-            active = SamplingPolicy.Request.PASSIVE
+            val now=SystemClock.elapsedRealtime()
+            val duration=currentActiveMs(now)
+            activeMs += duration
             if (state == "stopping") state = "stopped"
-            runCatching { publish(SystemClock.elapsedRealtime(), battery().first, true) }
+            runCatching {
+                if(::config.isInitialized) {
+                    if(active!=SamplingPolicy.Request.PASSIVE) diagnostic("probe_end") {
+                        put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration);put("reason","session_end")
+                    }
+                    active=SamplingPolicy.Request.PASSIVE
+                    if(config.algorithmVersion==2 && ::analysis.isInitialized) {
+                        analysis.evaluate(now,force=true).forEach { handleDecision(it,now) }
+                        sampler.finish()?.let(::recordSelection)
+                    }
+                    diagnostic("session_end") { put("state",state) }
+                    publish(now,battery().first,true)
+                }
+            }
                 .onFailure { state = "final_checkpoint_failed" }
             try { store.close() } finally { sessionOpen = false }
         }

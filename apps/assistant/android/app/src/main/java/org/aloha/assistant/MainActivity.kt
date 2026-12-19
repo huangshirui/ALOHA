@@ -100,7 +100,7 @@ class MainActivity : Activity() {
                 setOnClickListener { export(false) }
             })
             addView(Button(this@MainActivity).apply {
-                text = "导出原始轨迹与指标 / Export raw fixes + reports"
+                text = "导出全量数据 / Export all data"
                 setOnClickListener { export(true) }
             })
             addView(Button(this@MainActivity).apply {
@@ -141,43 +141,63 @@ class MainActivity : Activity() {
             toast("请先停止记录并等待完成 / Stop and wait first")
             return
         }
-        val presets = arrayOf("默认增强 / Enhanced", "旧版对照 / Legacy", "持续 GPS / Continuous GPS",
-            "纯被动 / Passive only", "编辑当前参数 / Edit current")
+        val presets = arrayOf("均衡（V2 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
+            "V1 Enhanced（原版）", "V1 Legacy（旧 API）", "持续 GPS / Continuous GPS",
+            "纯被动 / Passive only", "编辑当前参数 / Edit current",
+            "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON")
         AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
             .setItems(presets) { _, which ->
-                val selected = when (which) {
-                    0 -> ExperimentConfig()
-                    1 -> ExperimentConfig.legacy()
-                    2 -> ExperimentConfig.continuous()
-                    3 -> ExperimentConfig.passive()
-                    else -> ExperimentConfig.load(this)
-                }
-                val editor = EditText(this).apply {
-                    setText(selected.json().toString(2))
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                    minLines = 8
-                    maxLines = 14
-                    setHorizontallyScrolling(false)
-                }
-                val dialog = AlertDialog.Builder(this)
-                    .setTitle("参数（秒、米、米/秒） / Configuration")
-                    .setView(editor).setNegativeButton("取消 / Cancel", null)
-                    .setPositiveButton("保存 / Save", null).create()
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                        try {
-                            check(!FootprintService.busy && !exporting)
-                            val config = ExperimentConfig.parse(JSONObject(editor.text.toString()))
-                            check(ExperimentConfig.save(this, config))
-                            dialog.dismiss()
-                            refresh()
-                        } catch (_: Exception) {
-                            editor.error = "配置无效或正在采集 / Invalid configuration or busy"
+                when(which) {
+                    8 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
+                    },83)
+                    9 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE);type="application/json"
+                        putExtra(Intent.EXTRA_TITLE,"footprint-config.json")
+                    },84)
+                    else -> runCatching {
+                        val selected = when (which) {
+                            0 -> ExperimentConfig()
+                            1 -> ExperimentConfig.precise()
+                            2 -> ExperimentConfig.economy()
+                            3 -> ExperimentConfig.v1()
+                            4 -> ExperimentConfig.legacy()
+                            5 -> ExperimentConfig.continuous()
+                            6 -> ExperimentConfig.passive()
+                            else -> ExperimentConfig.load(this)
                         }
-                    }
+                        editConfig(selected)
+                    }.onFailure { toast("无法读取配置 / Invalid configuration") }
                 }
-                dialog.show()
             }.setNegativeButton("取消 / Cancel", null).show()
+    }
+
+    private fun editConfig(selected:ExperimentConfig) {
+        val editor = EditText(this).apply {
+            setText(selected.json().toString(2))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            minLines = 8
+            maxLines = 14
+            setHorizontallyScrolling(false)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("参数（秒、米、米/秒） / Configuration")
+            .setView(editor).setNegativeButton("取消 / Cancel", null)
+            .setPositiveButton("保存 / Save", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    check(!FootprintService.busy && !exporting)
+                    val config = ExperimentConfig.parse(JSONObject(editor.text.toString()))
+                    check(ExperimentConfig.save(this, config))
+                    dialog.dismiss()
+                    refresh()
+                } catch (_: Exception) {
+                    editor.error = "配置无效或正在采集 / Invalid configuration or busy"
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -188,7 +208,7 @@ class MainActivity : Activity() {
             return
         }
         AlertDialog.Builder(this).setTitle("导出 / Export")
-            .setMessage(if (raw) "导出全部原始位置及实验报告为未加密 JSONL。包含敏感坐标，请选择本机私密目录，不要传到公开仓库。"
+            .setMessage(if (raw) "导出全部历史原始位置、实验报告与诊断事件为未加密 JSONL。包含敏感坐标，请选择本机私密目录，不要传到公开仓库。"
                 else "导出全部实验报告（不含坐标），仍包含采集时段、设备及电量信息。请保存在私密目录。")
             .setNegativeButton("取消 / Cancel", null).setPositiveButton("选择保存位置 / Choose file") { _, _ ->
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -203,8 +223,38 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
-        if (requestCode !in 81..82 || resultCode != RESULT_OK) return
+        if (requestCode !in 81..84 || resultCode != RESULT_OK) return
         if (FootprintService.busy || exporting) { toast("正在采集 / Busy"); return }
+        if(requestCode==83 || requestCode==84) {
+            exporting=true
+            Thread {
+                val result=runCatching {
+                    if(requestCode==83) {
+                        val json=requireNotNull(contentResolver.openInputStream(uri)).bufferedReader(Charsets.UTF_8).use { reader ->
+                            val buffer=CharArray(4096);val text=StringBuilder()
+                            while(true) {
+                                val n=reader.read(buffer);if(n<0)break
+                                text.append(buffer,0,n);require(text.length<=65536)
+                            }
+                            text.toString()
+                        }
+                        ExperimentConfig.parse(JSONObject(json))
+                    } else {
+                        requireNotNull(contentResolver.openOutputStream(uri,"wt")).bufferedWriter(Charsets.UTF_8).use {
+                            it.write(ExperimentConfig.load(this).json().toString(2))
+                        }
+                        null
+                    }
+                }
+                runOnUiThread {
+                    exporting=false
+                    if(!isDestroyed) result.onSuccess { config ->
+                        if(config!=null) editConfig(config) else toast("配置已导出 / Configuration exported")
+                    }.onFailure { toast("配置文件无效或读写失败 / Invalid file or I/O failure") }
+                }
+            }.start()
+            return
+        }
         exporting = true
         Thread {
             val success = runCatching {
@@ -250,7 +300,7 @@ class MainActivity : Activity() {
         val summary = if (FootprintService.diagnostics == "No session") last ?: "No session" else FootprintService.diagnostics
         val selected = runCatching { ExperimentConfig.load(this) }.getOrNull()
         status.text = "状态 / State: ${FootprintService.state}\n本地记录 / Local records: ${count ?: "unavailable"}\n" +
-            "下次配置 / Next: ${selected?.mode} · modern=${selected?.useModernRequests} · fused=${selected?.preferFused}\n$summary"
+            "下次配置 / Next: ${selected?.label()} · V${selected?.algorithmVersion} · ${selected?.mode}\n$summary"
     }
 
     override fun onDestroy() {
