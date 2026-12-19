@@ -1,0 +1,527 @@
+package org.aloha.assistant.footprint
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.hardware.SensorManager
+import android.location.LocationManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import org.aloha.assistant.MainActivity
+import org.json.JSONObject
+import java.time.ZoneId
+import java.util.UUID
+
+/** All policy, provider subscriptions, storage and session measurements use one worker. */
+class FootprintService : Service() {
+    private lateinit var worker: HandlerThread
+    private lateinit var handler: Handler
+    private lateinit var store: FootprintStore
+    private lateinit var config: ExperimentConfig
+    private lateinit var policy: SamplingPolicy
+    private lateinit var position: PositionSource
+    private lateinit var motion: MotionSource
+    private lateinit var spatial: BoundaryEvidence
+    private lateinit var sessionId: String
+    private lateinit var analysis: TraceAnalysis
+    private lateinit var traceMotion: TraceMotion
+    private lateinit var sampler: TraceSampler
+    private var confirmedPrecise=0L
+    private var confirmedCoarse=0L
+    private var uncertain=0L
+    private var selected=0L
+    private var diagnosticCount=0L
+    private var lastPower: Triple<Int,Boolean,Boolean>?=null
+    private var lastPowerCheck=0L
+    private var lastMotion=SamplingPolicy.Motion.UNKNOWN
+    private var activeIntervalMs=0L
+
+    @Volatile private var collecting = false
+    private val recent = LinkedHashSet<String>()
+    private var active = SamplingPolicy.Request.PASSIVE
+    private var activeSince = 0L
+    private var activeMs = 0L
+    private var activeLimit: Long? = null
+    private var lastActiveEnd = 0L
+    private var started = 0L
+    private var startedEpoch = 0L
+    private var accepted = 0L
+    private var rejected = 0L
+    private var passiveOnly = 0L
+    private var good = 0L
+    private var within25 = 0L
+    private var within100 = 0L
+    private var probes = 0L
+    private var motionSignals = 0L
+    private var wakeChecks = 0L
+    private var lastAccepted: Long? = null
+    private var maxGapMs = 0L
+    private var startBattery = -1
+    private var everCharging = false
+    private var lastCheckpoint = 0L
+    private var available = emptySet<SamplingPolicy.Request>()
+    private var wakeIntent: PendingIntent? = null
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!collecting) return
+            evaluate()
+            if (collecting) handler.postDelayed(this, 5_000)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        sessionOpen = true
+        worker = HandlerThread("footprint-writer").apply { start() }
+        handler = Handler(worker.looper)
+        store = FootprintStore(this)
+    }
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            collecting = false
+            state = "stopping"
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (collecting) return START_NOT_STICKY
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            fail("permission_required")
+            return START_NOT_STICKY
+        }
+        try {
+            startForeground(1, notification())
+            collecting = true
+            state = "collecting"
+            diagnostics = "Starting session..."
+            handler.post {
+                if (!collecting) return@post
+                try {
+                    config = ExperimentConfig.load(this)
+                    started = SystemClock.elapsedRealtime()
+                    startedEpoch = System.currentTimeMillis()
+                    startBattery = battery().first
+                    sessionId = UUID.randomUUID().toString()
+                    policy = SamplingPolicy(started, config)
+                    analysis=TraceAnalysis(config)
+                    traceMotion=TraceMotion(config)
+                    sampler=TraceSampler(config)
+                    diagnostic("session_start") { put("config",config.json());put("algorithmVersion",config.algorithmVersion) }
+                    spatial = SpatialEvidence(config.anchorRadiusM)
+                    lastActiveEnd = started - 5_000
+                    position = AndroidPositionSource(requireNotNull(getSystemService(LocationManager::class.java)),
+                        handler, config, ::receive, ::evaluate)
+                    motion = AndroidMotionSource(requireNotNull(getSystemService(SensorManager::class.java)), handler) {
+                        if (collecting) {
+                            motionSignals++
+                            diagnostic("motion_signal")
+                            policy.motionSignal(SystemClock.elapsedRealtime())
+                            if(config.algorithmVersion>=2) traceMotion.hint()
+                            evaluate()
+                        }
+                    }
+                    if (config.mode != ExperimentConfig.Mode.CONTINUOUS_GPS) position.startPassive()
+                    if (config.useMotionSensor && config.mode == ExperimentConfig.Mode.ADAPTIVE) motion.arm()
+                    if (config.wakeCheckSeconds > 0 && config.mode == ExperimentConfig.Mode.ADAPTIVE) {
+                        FootprintWakeReceiver.callback = { done ->
+                            val posted = handler.post {
+                                try {
+                                    if (collecting) {
+                                        wakeChecks++
+                                        diagnostic("wake_check")
+                                        evaluate()
+                                        scheduleWake()
+                                    }
+                                } catch (_: Exception) { fail("wake_check_failed") } finally { done() }
+                            }
+                            if (!posted) done()
+                        }
+                        wakeIntent = PendingIntent.getBroadcast(this, 0, Intent(this, FootprintWakeReceiver::class.java),
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                        scheduleWake()
+                    }
+                    ticker.run()
+                } catch (_: Exception) { fail("start_failed") }
+            }
+        } catch (_: Exception) { fail("start_failed") }
+        return START_NOT_STICKY
+    }
+
+    private fun scheduleWake() {
+        if (!collecting) return
+        wakeIntent?.let {
+            getSystemService(AlarmManager::class.java)?.setAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + config.wakeCheckSeconds * 1000L, it)
+        }
+    }
+    private fun battery(): Pair<Int, Boolean> {
+        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = b?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val charging = (b?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        return (if (level >= 0 && scale > 0) level * 100 / scale else -1) to charging
+    }
+
+    /** Estimated subscription duration, capped by the OS request expiry on API 31+. */
+    private fun currentActiveMs(now: Long): Long = if (active == SamplingPolicy.Request.PASSIVE) 0
+        else (now - activeSince).coerceAtLeast(0).let { elapsed -> activeLimit?.let { minOf(elapsed, it) } ?: elapsed }
+
+    private fun evaluate() {
+        if (!collecting || !::position.isInitialized) return
+        try {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                fail("permission_required")
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val (level, charging, low) = power(now)
+            everCharging = everCharging || charging
+            if(config.algorithmVersion>=2) {
+                analysis.evaluate(now).forEach { handleDecision(it,now) }
+                traceMotion.expire(now)
+                policy.setMotion(traceMotion.state)
+            }
+            if(policy.motion!=lastMotion) {
+                diagnostic("motion_state") { put("from",lastMotion.name);put("to",policy.motion.name) }
+                lastMotion=policy.motion
+            }
+            val discovered=position.available()
+            if(discovered!=available) {
+                diagnostic("providers") { put("available",org.json.JSONArray(discovered.map { it.name })) }
+                available=discovered
+            }
+            val desired = policy.tick(now, charging, low, SamplingPolicy.Request.GPS in available,
+                SamplingPolicy.Request.NETWORK in available, SamplingPolicy.Request.FUSED in available)
+            if (desired != active) {
+                if (active != SamplingPolicy.Request.PASSIVE) {
+                    position.stopActive()
+                    val duration=currentActiveMs(now)
+                    activeMs += duration
+                    diagnostic("probe_end") {
+                        put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration)
+                        put("failedAttempts",policy.failureCount);put("nextProbeElapsedMs",policy.nextProbeAt)
+                        if(config.algorithmVersion>=3) {
+                            put("result",policy.lastResult?.outcome)
+                            put("directProvider",policy.lastResult?.actualProvider ?: JSONObject.NULL)
+                            put("directAccuracyM",policy.lastResult?.accuracyM ?: JSONObject.NULL)
+                            put("directLatencyMs",policy.lastResult?.latencyMs ?: JSONObject.NULL)
+                            put("providerHistory",providerHistory())
+                        }
+                    }
+                    lastActiveEnd = now
+                }
+                active = SamplingPolicy.Request.PASSIVE
+                if (desired != SamplingPolicy.Request.PASSIVE && collecting) {
+                    val duration = policy.durationMs(desired)
+                    val interval = if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE &&
+                        (config.algorithmVersion==1 || (config.boostCharging && !low && policy.motion!=SamplingPolicy.Motion.STATIONARY)))
+                        minOf(2, config.intervalSeconds) else config.intervalSeconds
+                    position.startActive(desired, interval * 1000L, duration)
+                    active = desired
+                    activeSince = now
+                    activeLimit = duration.takeIf { config.useModernRequests && Build.VERSION.SDK_INT >= 31 }
+                    probes++
+                    activeIntervalMs=interval*1000L
+                    diagnostic("probe_start") {
+                        put("probeId",probes);put("request",desired.name);put("intervalMs",activeIntervalMs)
+                        put("durationMs",duration ?: JSONObject.NULL);put("motion",policy.motion.name)
+                        put("failedAttempts",policy.failureCount)
+                        if(config.algorithmVersion>=3) { put("selectionReason",policy.selectionReason);put("providerHistory",providerHistory()) }
+                    }
+                }
+            }
+            publish(now, level, false)
+        } catch (_: Exception) { fail("provider_or_checkpoint_failed") }
+    }
+
+    private fun receive(point: Observation, passive: Boolean) {
+        if (!collecting) return
+        val now = SystemClock.elapsedRealtime()
+        val age = SystemClock.elapsedRealtimeNanos() - point.elapsedNanos
+        if (!FixQuality.accepts(point.latitude, point.longitude, point.accuracyM, age)) {
+            rejected++
+            runCatching { diagnostic("fix_rejected") { put("reason","invalid_or_stale");put("provider",point.provider);put("ageMs",age/1_000_000) } }
+                .onFailure { fail("storage_failed") }
+            return
+        }
+        val key = "${point.source}:${point.provider}:${point.elapsedNanos}"
+        val duplicate = key in recent
+        if (duplicate && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
+        try {
+            val id = UUID.randomUUID().toString()
+            val independent = passive && active == SamplingPolicy.Request.PASSIVE && now - lastActiveEnd >= 5_000
+            val power=power(now)
+            val candidate=TraceCandidate(id,point,now,age/1_000_000,independent,
+                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third,
+                !passive && active!=SamplingPolicy.Request.PASSIVE)
+            if(duplicate) { attributeDirect(candidate,duplicate=true);evaluate();return }
+            recent.add(key)
+            if (recent.size > 512) recent.remove(recent.first())
+            val raw = JSONObject().apply {
+                put("schemaVersion", 1)
+                put("kind", "fix")
+                put("id", id)
+                put("sessionId", sessionId)
+                put("observedAtEpochMs", point.epochMs)
+                put("receivedAtEpochMs", System.currentTimeMillis())
+                put("receivedElapsedMs", now)
+                put("ageMs", age/1_000_000)
+                put("activeProbeId",candidate.probeId ?: JSONObject.NULL)
+                put("receivedZoneId", ZoneId.systemDefault().id)
+                put("elapsedRealtimeNanos", point.elapsedNanos)
+                put("source", point.source)
+                put("provider", point.provider)
+                put("coordinateSystem", point.coordinateSystem)
+                put("latitude", point.latitude)
+                put("longitude", point.longitude)
+                put("accuracyM", point.accuracyM.toDouble())
+                put("isMock", point.mock)
+                put("passiveCallback", passive)
+                if(config.algorithmVersion>=3) put("directActiveCallback",candidate.directActive)
+                put("independentPassiveCandidate", independent)
+                point.altitudeM?.let { put("altitudeM", it) }
+                point.speedMps?.let { put("speedMps", it) }
+                point.bearingDeg?.let { put("bearingDeg", it) }
+            }
+            if (!collecting) return
+            store.append(id, raw.toString())
+            attributeDirect(candidate,duplicate=false)
+            accepted++
+            maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
+            lastAccepted = now
+            if (independent) passiveOnly++
+            if (point.accuracyM <= 25) within25++
+            if (point.accuracyM <= 100) within100++
+            if (!point.mock && point.accuracyM <= config.accuracyM && age in 0L..(if(config.algorithmVersion==1)10 else config.freshSeconds)*1_000_000_000L) {
+                good++
+                // Echoes around our own probe end remain raw but cannot extend freshness.
+                if (config.algorithmVersion==1 && (active != SamplingPolicy.Request.PASSIVE || independent)) {
+                    policy.goodFix(now, spatial.displacementExcess(point), point.speedMps, independent)
+                }
+            }
+            if(config.algorithmVersion>=2) {
+                // Hints only: a single observation never finalizes credibility or changes motion.
+                if((candidate.probeId!=null || independent || config.algorithmVersion>=3) && analysis.provisionalSupport(candidate)) {
+                    if(config.algorithmVersion>=3) policy.supportedFixV3(candidate.observedMs,false,candidate.directActive)
+                    else policy.supportedFix(now,candidate.probeId!=null,independent,false)
+                    diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
+                }
+                analysis.offer(candidate).forEach { handleDecision(it,now) }
+            }
+        } catch (_: Exception) { fail("storage_failed"); return }
+        evaluate()
+    }
+
+    private fun attributeDirect(candidate:TraceCandidate, duplicate:Boolean) {
+        if(config.algorithmVersion<3 || config.mode!=ExperimentConfig.Mode.ADAPTIVE ||
+            !candidate.directActive) return
+        val point=candidate.point
+        val usable=analysis.compatiblePrecise(candidate) &&
+            policy.directFix(candidate.observedMs,candidate.receivedMs,point.provider,point.accuracyM)
+        diagnostic("direct_callback") {
+            put("probeId",probes);put("request",active.name);put("provider",point.provider)
+            put("observationElapsedMs",candidate.observedMs);put("accuracyM",point.accuracyM.toDouble())
+            put("duplicateRaw",duplicate);put("usableForRequest",usable)
+        }
+    }
+
+    private fun power(now:Long):Triple<Int,Boolean,Boolean> {
+        val previous=lastPower
+        if(previous!=null && now-lastPowerCheck<5_000) return previous
+        val (level,charging)=battery()
+        val low=if(config.algorithmVersion==1) level in 0..20 || getSystemService(PowerManager::class.java)?.isPowerSaveMode==true
+            else level in 0..config.lowBatteryPercent || (config.respectPowerSave && getSystemService(PowerManager::class.java)?.isPowerSaveMode==true)
+        val current=Triple(level,charging,low)
+        if(current!=previous) diagnostic("power_state") { put("batteryPercent",level);put("charging",charging);put("lowPower",low) }
+        lastPower=current;lastPowerCheck=now
+        return current
+    }
+
+    private fun diagnostic(type:String, fields:JSONObject.()->Unit={}) {
+        if(!::sessionId.isInitialized) return
+        val id=UUID.randomUUID().toString()
+        val row=JSONObject().apply {
+            put("schemaVersion",2);put("kind","event");put("event",type);put("id",id)
+            put("sessionId",sessionId);put("epochMs",System.currentTimeMillis())
+            put("elapsedMs",SystemClock.elapsedRealtime());fields()
+        }
+        store.appendDiagnostic(id,row.toString())
+        diagnosticCount++
+    }
+
+    private fun recordSelection(selection:TraceSampler.Selected) {
+        selected++
+        diagnostic("sample_selected") {
+            put("fixId",selection.candidate.id);put("reason",selection.reason)
+        }
+    }
+
+    private fun handleDecision(d:TraceAnalysis.Decision, now:Long) {
+        val p=d.candidate
+        when {
+            d.precise -> confirmedPrecise++
+            d.credible -> confirmedCoarse++
+            else -> uncertain++
+        }
+        val state=traceMotion.accept(d)
+        diagnostic("fix_assessment") {
+            put("fixId",p.id);put("quality",d.quality.name);put("reason",d.reason)
+            put("fullWindow",d.fullWindow);put("segmentStart",d.segmentStart);put("motion",state.name)
+            put("observationElapsedMs",p.observedMs);put("receivedElapsedMs",p.receivedMs)
+        }
+        if(d.precise) {
+            // Attribute success only to the request which actually produced this callback.
+            val sameProbe=active!=SamplingPolicy.Request.PASSIVE && p.probeId==probes
+            if(config.algorithmVersion>=3) policy.supportedFixV3(p.observedMs,true,p.directActive && sameProbe)
+            else if(p.independent || p.probeId!=null) {
+                policy.supportedFix(p.receivedMs,sameProbe,p.independent && now-p.receivedMs<=
+                    (config.confirmationSeconds+config.freshSeconds)*1000L,true)
+            }
+        }
+        sampler.accept(d,state).forEach(::recordSelection)
+    }
+
+    private fun providerHistory() = JSONObject().apply {
+        policy.history().forEach { (request,h) -> put(request.name,JSONObject().apply {
+            put("attempts",h.attempts);put("successes",h.successes);put("consecutiveFailures",h.failures)
+            put("retryAtElapsedMs",h.retryAt);put("lastSuccessElapsedMs",h.lastSuccess ?: JSONObject.NULL)
+            put("accuracyM",h.accuracyM ?: JSONObject.NULL);put("latencyMs",h.latencyMs ?: JSONObject.NULL)
+        }) }
+    }
+
+    private fun publish(now: Long, level: Int, final: Boolean) {
+        if (!::policy.isInitialized || !::sessionId.isInitialized) return
+        val total = (now - started).coerceAtLeast(1)
+        val requested = activeMs + currentActiveMs(now)
+        val gap = maxOf(maxGapMs, now - (lastAccepted ?: started))
+        diagnostics = "Active: ${config.label()} / V${config.algorithmVersion} / Mode: ${config.mode} / Motion: ${policy.motion} / Request: $active\n" +
+            "Session: ${total / 1000}s / requested: ${requested / 1000}s (${requested * 100 / total}%)\n" +
+            "Accepted: $accepted / good: $good / passive-only: $passiveOnly / rejected: $rejected\n" +
+            "Accuracy <=25m: $within25 / <=100m: $within100 / max gap: ${gap / 1000}s\n" +
+            "Battery: $startBattery% → $level% / charging seen: $everCharging\n" +
+            "Providers: $available / motion sensor: ${::motion.isInitialized && motion.armed}\n" +
+            "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks\n" +
+            "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected"
+        if (final || now - lastCheckpoint >= 30_000 || lastCheckpoint == 0L) {
+            val report = JSONObject().apply {
+                put("kind", "session")
+                put("sessionId", sessionId)
+                put("config", config.json())
+                put("configLabel",config.label())
+                put("algorithmVersion",config.algorithmVersion)
+                put("confirmedPrecise",confirmedPrecise)
+                put("confirmedCoarse",confirmedCoarse)
+                put("uncertain",uncertain)
+                put("selected",selected)
+                put("diagnosticEvents",diagnosticCount)
+                if(config.algorithmVersion>=3) put("providerHistory",providerHistory())
+                put("androidSdk", Build.VERSION.SDK_INT)
+                put("modernRequestsEffective", config.useModernRequests && Build.VERSION.SDK_INT >= 31)
+                put("startEpochMs", startedEpoch)
+                put("checkpointEpochMs", System.currentTimeMillis())
+                put("completed", final)
+                put("endState", state)
+                put("elapsedMs", total)
+                put("estimatedActiveRequestMs", requested)
+                put("maxReceptionGapMs", gap)
+                put("accepted", accepted)
+                put("good", good)
+                put("passiveOnlyCandidates", passiveOnly)
+                put("rejected", rejected)
+                put("within25m", within25)
+                put("within100m", within100)
+                put("probes", probes)
+                put("motionSignals", motionSignals)
+                put("wakeChecks", wakeChecks)
+                put("batteryStartPercent", startBattery)
+                put("batteryEndPercent", level)
+                put("chargingSeen", everCharging)
+                put("summary", diagnostics)
+            }
+            SessionReports.write(this, sessionId, report.toString())
+            lastCheckpoint = now
+        }
+    }
+
+    private fun fail(reason: String) {
+        collecting = false
+        state = reason
+        stopSelf()
+    }
+
+    private fun notification(): Notification {
+        val nm = requireNotNull(getSystemService(NotificationManager::class.java))
+        nm.createNotificationChannel(NotificationChannel("footprint", "Footprint recording", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getService(this, 1, Intent(this, FootprintService::class.java).setAction(STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, "footprint")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("ALOHA Assistant · 足迹")
+            .setContentText("正在本机记录位置 / Recording location locally")
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "停止 / Stop", stop).build())
+            .setOngoing(true).build()
+    }
+
+    override fun onDestroy() {
+        collecting = false
+        if (state == "collecting" || state == "stopping") state = "stopping"
+        FootprintWakeReceiver.callback = null
+        handler.removeCallbacks(ticker)
+        handler.post {
+            wakeIntent?.let { runCatching { getSystemService(AlarmManager::class.java)?.cancel(it); it.cancel() } }
+            if (::position.isInitialized) runCatching { position.close() }
+            if (::motion.isInitialized) runCatching { motion.close() }
+            val now=SystemClock.elapsedRealtime()
+            val duration=currentActiveMs(now)
+            activeMs += duration
+            if (state == "stopping") state = "stopped"
+            runCatching {
+                if(::config.isInitialized) {
+                    if(active!=SamplingPolicy.Request.PASSIVE) diagnostic("probe_end") {
+                        put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration);put("reason","session_end")
+                    }
+                    active=SamplingPolicy.Request.PASSIVE
+                    if(config.algorithmVersion>=2 && ::analysis.isInitialized) {
+                        analysis.evaluate(now,force=true).forEach { handleDecision(it,now) }
+                        sampler.finish()?.let(::recordSelection)
+                    }
+                    diagnostic("session_end") { put("state",state) }
+                    publish(now,battery().first,true)
+                }
+            }
+                .onFailure { state = "final_checkpoint_failed" }
+            try { store.close() } finally { sessionOpen = false }
+        }
+        worker.quitSafely()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val STOP = "org.aloha.assistant.STOP_FOOTPRINT"
+        @Volatile var state: String = "stopped"
+            private set
+        @Volatile var diagnostics: String = "No session"
+            private set
+        @Volatile private var sessionOpen = false
+        val busy: Boolean get() = sessionOpen
+    }
+}

@@ -34,3 +34,6 @@ coverage/
 
 # Generated PDF.js runtime assets
 apps/health/public/pdf-assets/
+
+# Generated Android Web bundle
+apps/assistant/dist-android/
