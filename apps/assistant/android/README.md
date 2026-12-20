@@ -71,7 +71,8 @@ change, rebuild or reinstall for parameter/preset comparisons.
 
 | Preset | Purpose |
 | --- | --- |
-| Balanced (V3 default) | 5 s derived minimum / 25 m target / 30 s moving target |
+| Balanced (V4 default) | 5 s derived minimum / 25 m target / 30 s moving target |
+| V3 Balanced | Previous 0.4.0-dev policy for comparison |
 | V2 Balanced | Previous 0.3.0-dev scheduling and motion state for comparison |
 | Precise | 3 s / 15 m / 20 s |
 | Economy | 10 s / 50 m / 60 s |
@@ -80,15 +81,15 @@ change, rebuild or reinstall for parameter/preset comparisons.
 | Continuous GPS | Active GPS reference, 5 s requested interval, no passive/motion/wake supplement |
 | Passive only | No active probes |
 
-A saved pre-V2 config without algorithmVersion loads as V1, and a saved V2 config stays V2. Select V3 Balanced explicitly after upgrading.
+A saved pre-V2 config without algorithmVersion loads as V1, and saved V2/V3 configs stay on their selected version. Select V4 Balanced explicitly after upgrading.
 Current/last session and next preset are labelled independently. Select Edit current
 to edit a custom JSON; import/export configuration JSON through the document
 picker. Presets are frozen on starting a session; selecting a preset and saving
 restores its defaults. JSON has strict key/type/range validation.
 
-| Key | V3 default | Meaning |
+| Key | V4 default | Meaning |
 | --- | --- | --- |
-| algorithmVersion | 3 | 1 original, 2 previous delayed analysis, 3 revised adaptive policy |
+| algorithmVersion | 4 | 1 original, 2 delayed analysis, 3 independent provider retries, 4 bounded rechecks and context-aware quality |
 | mode | ADAPTIVE | ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY |
 | useGps / useNetwork / preferFused | true / true / true | Enable active source candidates; passive can still receive locations from these providers |
 | useModernRequests / usePassive / useMotionSensor | true / true / true | Bounded API31+ requests, passive subscription, motion cue |
@@ -106,7 +107,7 @@ restores its defaults. JSON has strict key/type/range validation.
 | turnDegrees / simplifyToleranceM | 35 / 25 | Derived turn and local geometry correction thresholds |
 | initialBackoffSeconds / maxBackoffSeconds / backoffMultiplier | 30 / 300 / 2 | Sequential failure backoff |
 | lowBatteryPercent / respectPowerSave | 20 / true | Low-power threshold and system saver response |
-| lowStationarySeconds / chargingStationarySeconds | 300 / 180 | Stationary freshness/time targets |
+| lowStationarySeconds / chargingStationarySeconds | 300 / 180 | Stationary freshness/time targets (V4 ignores chargingStationarySeconds) |
 | boostCharging | true | Boost moving requests when plugged; no default stationary acceleration |
 | motionEvidenceSeconds | 600 | V3 motion evidence TTL, separate from geometry gap; must cover largest stationary refresh + request + confirmation budget |
 | motionRecheckSeconds / motionRecheckIntervalSeconds | 120 / 10 | Cue-driven low-power recheck window and cadence (low-battery cadence still respected) |
@@ -173,6 +174,53 @@ restores its defaults. JSON has strict key/type/range validation.
 - Provider rankings are session-local, based on observed outputs, not presumed
   energy consumption. A native fused provider can itself use GNSS.
 
+### V4 adaptive acquisition / 第四版采集策略
+
+The four decision inputs are activity cues, spatial evidence, location quality
+and source history, and energy state. A bounded location is not evidence that
+a person is physically still; sensor cues are not reliable indoor/vehicle
+classification. No additional permissions or sensor SDKs are introduced.
+- The motion recheck uses a fixed deadline and at most three active requests
+  (configurable); repeated cues do not extend it. A cooldown follows each
+  episode, and bounded GPS verification has its own longer cooldown. Reliable
+  displacement/fast GPS evidence can still trigger moving acquisition.
+- Two independent, recent high-accuracy GPS callbacks can clear operational
+  GPS cooldown and backoff streak, without rewriting consecutive active
+  failure count or crediting active success. Single fixes, cached fixes,
+  network/fused-only observations and own-probe echoes do not establish recovery.
+  Fresh high-quality coverage suppresses unnecessary new probes.
+- For derived analysis, a non-GPS point bracketed by two compatible slow,
+  high-accuracy GPS observations is marked conflicting only when outside
+  both time/uncertainty-adjusted reachable ranges. A very recent past pair can
+  temporarily veto a scheduling hint, not finalize the trajectory. Rapid
+  movement, unavailable GPS, ambiguous cases and all raw points remain
+  represented; not a guarantee of ground truth.
+- Coherent fresh high-speed GPS evidence allows early fast scheduling before
+  delayed confirmation; fast confirmed state ages back to moving when speed
+  evidence is stale. Fast mode uses a bounded longer GPS probe, minimum
+  useful run window, shorter retry cap, and high-quality freshness target.
+  A usable but below-target GPS result remains a usable result but incurs an
+  operational cooldown to prevent rapid repeats. Power saver overrides the
+  fast retry cap, minimum run boost and charging boost.
+- Charging boosts only spatial MOVING/FAST, not bounded/unknown. It changes
+  interval and target freshness, not guaranteed hardware accuracy. Native
+  fused may use GNSS; source cost is a qualitative preference rather than
+  calibrated device energy. Request duration/quantity, wakeups, diagnostics
+  and actual system battery metrics must be compared in matched trials.
+- Existing L0/diagnostics encrypted storage and full export retained. New
+  per-probe state, energy/boost, recovery and backoff fields support replay.
+  No new SDK, production route, service contract or schema migration.
+
+| V4 addition | Default | Meaning |
+| --- | --- | --- |
+| motionRecheckCooldownSeconds | 180 | Cooldown following bounded cue episode |
+| motionRecheckMaxProbes | 3 | Maximum active probes per cue episode |
+| boundedGpsVerificationCooldownSeconds | 600 | Spacing for cue-based GPS verification |
+| gpsConsistencyWindowSeconds / slowConsistencySpeedMps | 45 / 4 | Local high-quality slow-GPS conflict evidence |
+| fastEvidenceSeconds | 60 | Fast speed evidence validity |
+| fastGpsBackoffSeconds / fastGpsProbeSeconds / fastGpsMinRunSeconds | 60 / 45 / 15 | Fast mode GPS retry cap, max request, minimum useful run |
+| chargingFastSeconds / chargingIntervalSeconds | 5 / 2 | Boost fast cadence and active request interval when moving and charging |
+
 Timing targets are not delivery guarantees. For controlled comparisons, copy
 Balanced, change one parameter, save, then start a new session. A new source
 adapter still requires a new build.
@@ -180,7 +228,7 @@ adapter still requires a new build.
 ## Validation procedure / 实机验证
 
 1. Grant precise location and notifications (Android 13+), enable system
-   location, enter Footprint, select V3 Balanced, tap Start again after permission
+   location, enter Footprint, select V4 Balanced, tap Start again after permission
    prompts. Verify foreground notification and local record count increasing
    outdoors. Stop from app or notification; refresh, wait for "stopped",
    and confirm the count stays unchanged. Switch config, start another session.
@@ -191,7 +239,7 @@ adapter still requires a new build.
    stop, OS process kill and reboot (must not silently resume at this stage).
    Record approximate start/end, known stops and mode manually. Do not use the
    phone or interact with the test controls while driving.
-3. Run V3 Balanced first, then V2 Balanced, V1 Enhanced, Continuous GPS and Passive only on comparable
+3. Run V4 Balanced first, then V3 Balanced, V2 Balanced, V1 Enhanced, Continuous GPS and Passive only on comparable
    routes/conditions. Continuously recording, not recording at all, and
    passive-only are different controls. For battery compare matched 8–24 h
    blocks without USB/charging, same device/OS, screen, other usage, network,

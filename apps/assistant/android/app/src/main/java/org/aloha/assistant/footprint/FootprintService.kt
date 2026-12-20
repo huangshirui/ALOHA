@@ -128,8 +128,9 @@ class FootprintService : Service() {
                     motion = AndroidMotionSource(requireNotNull(getSystemService(SensorManager::class.java)), handler) {
                         if (collecting) {
                             motionSignals++
-                            diagnostic("motion_signal")
-                            policy.motionSignal(SystemClock.elapsedRealtime())
+                            val now=SystemClock.elapsedRealtime()
+                            policy.motionSignal(now)
+                            diagnostic("motion_signal") { if(config.algorithmVersion>=4) put("decisionState",decisionState(now)) }
                             if(config.algorithmVersion>=2) traceMotion.hint()
                             evaluate()
                         }
@@ -222,6 +223,7 @@ class FootprintService : Service() {
                             put("directLatencyMs",policy.lastResult?.latencyMs ?: JSONObject.NULL)
                             put("providerHistory",providerHistory())
                         }
+                        if(config.algorithmVersion>=4) put("decisionState",decisionState(now))
                     }
                     lastActiveEnd = now
                 }
@@ -229,8 +231,10 @@ class FootprintService : Service() {
                 if (desired != SamplingPolicy.Request.PASSIVE && collecting) {
                     val duration = policy.durationMs(desired)
                     val interval = if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE &&
-                        (config.algorithmVersion==1 || (config.boostCharging && !low && policy.motion!=SamplingPolicy.Motion.STATIONARY)))
-                        minOf(2, config.intervalSeconds) else config.intervalSeconds
+                        (if(config.algorithmVersion>=4) policy.chargingBoost(now,charging,low)
+                        else config.algorithmVersion==1 || (config.boostCharging && !low && policy.motion!=SamplingPolicy.Motion.STATIONARY)))
+                        minOf(if(config.algorithmVersion>=4) config.chargingIntervalSeconds else 2, config.intervalSeconds)
+                        else config.intervalSeconds
                     position.startActive(desired, interval * 1000L, duration)
                     active = desired
                     activeSince = now
@@ -242,6 +246,7 @@ class FootprintService : Service() {
                         put("durationMs",duration ?: JSONObject.NULL);put("motion",policy.motion.name)
                         put("failedAttempts",policy.failureCount)
                         if(config.algorithmVersion>=3) { put("selectionReason",policy.selectionReason);put("providerHistory",providerHistory()) }
+                        if(config.algorithmVersion>=4) { put("decisionState",decisionState(now));put("chargingBoost",policy.chargingBoost(now,charging,low)) }
                     }
                 }
             }
@@ -301,6 +306,11 @@ class FootprintService : Service() {
             if (!collecting) return
             store.append(id, raw.toString())
             attributeDirect(candidate,duplicate=false)
+            if(config.algorithmVersion>=4 && analysis.compatiblePrecise(candidate) && policy.observeGps(candidate)) {
+                diagnostic("passive_gps_recovery") {
+                    put("fixId",id);put("providerHistory",providerHistory())
+                }
+            }
             accepted++
             maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
             lastAccepted = now
@@ -317,7 +327,10 @@ class FootprintService : Service() {
             if(config.algorithmVersion>=2) {
                 // Hints only: a single observation never finalizes credibility or changes motion.
                 if((candidate.probeId!=null || independent || config.algorithmVersion>=3) && analysis.provisionalSupport(candidate)) {
-                    if(config.algorithmVersion>=3) policy.supportedFixV3(candidate.observedMs,false,candidate.directActive)
+                    if(config.algorithmVersion>=3) {
+                        policy.supportedFixV3(candidate.observedMs,false,candidate.directActive)
+                        policy.qualityEvidence(candidate.observedMs,point.accuracyM,true)
+                    }
                     else policy.supportedFix(now,candidate.probeId!=null,independent,false)
                     diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
                 }
@@ -387,7 +400,10 @@ class FootprintService : Service() {
         if(d.precise) {
             // Attribute success only to the request which actually produced this callback.
             val sameProbe=active!=SamplingPolicy.Request.PASSIVE && p.probeId==probes
-            if(config.algorithmVersion>=3) policy.supportedFixV3(p.observedMs,true,p.directActive && sameProbe)
+            if(config.algorithmVersion>=3) {
+                policy.supportedFixV3(p.observedMs,true,p.directActive && sameProbe)
+                policy.qualityEvidence(p.observedMs,p.point.accuracyM,true)
+            }
             else if(p.independent || p.probeId!=null) {
                 policy.supportedFix(p.receivedMs,sameProbe,p.independent && now-p.receivedMs<=
                     (config.confirmationSeconds+config.freshSeconds)*1000L,true)
@@ -401,7 +417,16 @@ class FootprintService : Service() {
             put("attempts",h.attempts);put("successes",h.successes);put("consecutiveFailures",h.failures)
             put("retryAtElapsedMs",h.retryAt);put("lastSuccessElapsedMs",h.lastSuccess ?: JSONObject.NULL)
             put("accuracyM",h.accuracyM ?: JSONObject.NULL);put("latencyMs",h.latencyMs ?: JSONObject.NULL)
+            if(config.algorithmVersion>=4) { put("backoffStreak",h.backoffStreak);put("passiveRecoveries",h.passiveRecoveries) }
         }) }
+    }
+
+    private fun decisionState(now:Long)=JSONObject().apply {
+        put("spatialEvidence",policy.spatialEvidence());put("activityEvidence",policy.activityEvidence(now))
+        put("effectiveMotion",policy.effectiveMotion(now).name)
+        put("motionRecheckUntilElapsedMs",policy.recheckDeadline())
+        put("nextMotionRecheckElapsedMs",policy.nextRecheckAt())
+        put("energy",lastPower?.let { if(it.third) "low_power" else if(it.second) "charging" else "normal" } ?: "unknown")
     }
 
     private fun publish(now: Long, level: Int, final: Boolean) {
@@ -409,7 +434,8 @@ class FootprintService : Service() {
         val total = (now - started).coerceAtLeast(1)
         val requested = activeMs + currentActiveMs(now)
         val gap = maxOf(maxGapMs, now - (lastAccepted ?: started))
-        diagnostics = "Active: ${config.label()} / V${config.algorithmVersion} / Mode: ${config.mode} / Motion: ${policy.motion} / Request: $active\n" +
+        diagnostics = "Active: ${config.label()} / V${config.algorithmVersion} / Mode: ${config.mode} / Motion: ${if(config.algorithmVersion>=4) policy.spatialEvidence() else policy.motion} / Request: $active\n" +
+            (if(config.algorithmVersion>=4) "Evidence: ${policy.activityEvidence(now)} / Decision: ${policy.effectiveMotion(now)}\n" else "") +
             "Session: ${total / 1000}s / requested: ${requested / 1000}s (${requested * 100 / total}%)\n" +
             "Accepted: $accepted / good: $good / passive-only: $passiveOnly / rejected: $rejected\n" +
             "Accuracy <=25m: $within25 / <=100m: $within100 / max gap: ${gap / 1000}s\n" +
@@ -430,6 +456,7 @@ class FootprintService : Service() {
                 put("selected",selected)
                 put("diagnosticEvents",diagnosticCount)
                 if(config.algorithmVersion>=3) put("providerHistory",providerHistory())
+                if(config.algorithmVersion>=4) put("decisionState",decisionState(now))
                 put("androidSdk", Build.VERSION.SDK_INT)
                 put("modernRequestsEffective", config.useModernRequests && Build.VERSION.SDK_INT >= 31)
                 put("startEpochMs", startedEpoch)

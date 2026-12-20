@@ -23,7 +23,7 @@ internal data class ExperimentConfig(
     val anchorRadiusM: Int = 60,
     val stableSeconds: Int = 120,
     val fastSpeedMps: Int = 8,
-    val algorithmVersion: Int = 3,
+    val algorithmVersion: Int = 4,
     val useGps: Boolean = true,
     val useNetwork: Boolean = true,
     val highAccuracyM: Int = 25,
@@ -52,13 +52,24 @@ internal data class ExperimentConfig(
     val motionRecheckIntervalSeconds: Int = 10,
     val motionGpsVerificationSignals: Int = 2,
     val motionGpsVerificationMinSpacingSeconds: Int = 15,
-    val providerHistorySeconds: Int = 600
+    val providerHistorySeconds: Int = 600,
+    val motionRecheckCooldownSeconds: Int = 180,
+    val motionRecheckMaxProbes: Int = 3,
+    val boundedGpsVerificationCooldownSeconds: Int = 600,
+    val gpsConsistencyWindowSeconds: Int = 45,
+    val slowConsistencySpeedMps: Int = 4,
+    val fastGpsBackoffSeconds: Int = 60,
+    val fastGpsProbeSeconds: Int = 45,
+    val fastGpsMinRunSeconds: Int = 15,
+    val chargingFastSeconds: Int = 5,
+    val chargingIntervalSeconds: Int = 2,
+    val fastEvidenceSeconds: Int = 60
 ) {
     enum class Mode { ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY }
     init {
         require(mode != Mode.PASSIVE_ONLY || usePassive)
         require(mode != Mode.CONTINUOUS_GPS || useGps)
-        require(algorithmVersion in 1..3)
+        require(algorithmVersion in 1..4)
         require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
         require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
         require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
@@ -75,17 +86,25 @@ internal data class ExperimentConfig(
         require(stableSeconds in 30..600 && fastSpeedMps in 3..30)
         require(motionEvidenceSeconds in 60..3600 && motionRecheckSeconds in 10..600)
         require(providerHistorySeconds in 60..3600)
+        require(motionRecheckCooldownSeconds in 30..1800 && motionRecheckMaxProbes in 1..20)
+        require(boundedGpsVerificationCooldownSeconds in 60..3600)
+        require(gpsConsistencyWindowSeconds in 10..120 && slowConsistencySpeedMps in 2..10)
+        require(fastGpsBackoffSeconds in 5..900 && fastGpsProbeSeconds in 5..120)
+        require(fastGpsMinRunSeconds in 5..fastGpsProbeSeconds)
+        require(chargingFastSeconds in 3..120 && chargingIntervalSeconds in 1..30)
+        require(fastEvidenceSeconds in 10..180)
         require(motionRecheckIntervalSeconds in 5..60 && motionRecheckIntervalSeconds <= motionRecheckSeconds)
         require(motionGpsVerificationSignals in 2..10)
         require(motionGpsVerificationMinSpacingSeconds in 5..60 && motionGpsVerificationMinSpacingSeconds < motionRecheckSeconds)
         if (algorithmVersion >= 3) require(motionEvidenceSeconds >
             maxOf(stationarySeconds, lowStationarySeconds, chargingStationarySeconds) +
-                maxOf(gpsProbeSeconds, networkProbeSeconds) + confirmationSeconds + 10) {
+                maxOf(gpsProbeSeconds, networkProbeSeconds, if(algorithmVersion>=4) fastGpsProbeSeconds else 0) + confirmationSeconds + 10) {
             "motionEvidenceSeconds must exceed the stationary refresh and confirmation budget"
         }
     }
     fun label(): String = when (this) {
-        ExperimentConfig() -> "V3 均衡 / Balanced"
+        ExperimentConfig() -> "V4 均衡 / Balanced"
+        v3() -> "V3 均衡 / Balanced"
         v2() -> "V2 均衡 / Balanced"
         precise() -> "高精度 / Precise"
         economy() -> "省电 / Economy"
@@ -144,8 +163,20 @@ internal data class ExperimentConfig(
         put("motionGpsVerificationSignals", motionGpsVerificationSignals)
         put("motionGpsVerificationMinSpacingSeconds", motionGpsVerificationMinSpacingSeconds)
         put("providerHistorySeconds", providerHistorySeconds)
+        put("motionRecheckCooldownSeconds", motionRecheckCooldownSeconds)
+        put("motionRecheckMaxProbes", motionRecheckMaxProbes)
+        put("boundedGpsVerificationCooldownSeconds", boundedGpsVerificationCooldownSeconds)
+        put("gpsConsistencyWindowSeconds", gpsConsistencyWindowSeconds)
+        put("slowConsistencySpeedMps", slowConsistencySpeedMps)
+        put("fastGpsBackoffSeconds", fastGpsBackoffSeconds)
+        put("fastGpsProbeSeconds", fastGpsProbeSeconds)
+        put("fastGpsMinRunSeconds", fastGpsMinRunSeconds)
+        put("chargingFastSeconds", chargingFastSeconds)
+        put("chargingIntervalSeconds", chargingIntervalSeconds)
+        put("fastEvidenceSeconds", fastEvidenceSeconds)
     }
     companion object {
+        fun v3() = ExperimentConfig(algorithmVersion = 3)
         fun v2() = ExperimentConfig(algorithmVersion = 2)
         fun v1() = ExperimentConfig(algorithmVersion = 1, movingSeconds = 20, anchorRadiusM = 35)
         fun legacy() = v1().copy(useModernRequests = false, preferFused = false,
@@ -219,7 +250,18 @@ internal data class ExperimentConfig(
                 motionRecheckIntervalSeconds = obj.optInt("motionRecheckIntervalSeconds", defaults.motionRecheckIntervalSeconds),
                 motionGpsVerificationSignals = obj.optInt("motionGpsVerificationSignals", defaults.motionGpsVerificationSignals),
                 motionGpsVerificationMinSpacingSeconds = obj.optInt("motionGpsVerificationMinSpacingSeconds", defaults.motionGpsVerificationMinSpacingSeconds),
-                providerHistorySeconds = obj.optInt("providerHistorySeconds", defaults.providerHistorySeconds)
+                providerHistorySeconds = obj.optInt("providerHistorySeconds", defaults.providerHistorySeconds),
+                motionRecheckCooldownSeconds = obj.optInt("motionRecheckCooldownSeconds", defaults.motionRecheckCooldownSeconds),
+                motionRecheckMaxProbes = obj.optInt("motionRecheckMaxProbes", defaults.motionRecheckMaxProbes),
+                boundedGpsVerificationCooldownSeconds = obj.optInt("boundedGpsVerificationCooldownSeconds", defaults.boundedGpsVerificationCooldownSeconds),
+                gpsConsistencyWindowSeconds = obj.optInt("gpsConsistencyWindowSeconds", defaults.gpsConsistencyWindowSeconds),
+                slowConsistencySpeedMps = obj.optInt("slowConsistencySpeedMps", defaults.slowConsistencySpeedMps),
+                fastGpsBackoffSeconds = obj.optInt("fastGpsBackoffSeconds", defaults.fastGpsBackoffSeconds),
+                fastGpsProbeSeconds = obj.optInt("fastGpsProbeSeconds", defaults.fastGpsProbeSeconds),
+                fastGpsMinRunSeconds = obj.optInt("fastGpsMinRunSeconds", defaults.fastGpsMinRunSeconds),
+                chargingFastSeconds = obj.optInt("chargingFastSeconds", defaults.chargingFastSeconds),
+                chargingIntervalSeconds = obj.optInt("chargingIntervalSeconds", defaults.chargingIntervalSeconds),
+                fastEvidenceSeconds = obj.optInt("fastEvidenceSeconds", defaults.fastEvidenceSeconds)
             )
         }
         fun load(context: Context): ExperimentConfig = parse(JSONObject(

@@ -18,7 +18,8 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     data class ProviderHistory(
         var attempts: Int = 0, var successes: Int = 0, var failures: Int = 0,
         var retryAt: Long = 0, var lastSuccess: Long? = null,
-        var accuracyM: Float? = null, var latencyMs: Long? = null
+        var accuracyM: Float? = null, var latencyMs: Long? = null,
+        var backoffStreak: Int = 0, var passiveRecoveries: Int = 0
     )
     data class ProbeResult(val outcome: String, val provider: Request, val actualProvider: String?,
                            val accuracyM: Float?, val latencyMs: Long?)
@@ -27,6 +28,78 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     fun history() = histories.mapValues { it.value.copy() }
     private val attempted = mutableSetOf<Request>()
     private var recheckUntil = startedAt
+    private var nextMotionRecheckAt = startedAt
+    private var recheckProbes = 0
+    private var lastMotionHint: Long? = null
+    private var priorGps: TraceCandidate? = null
+    private var priorPassiveGps: TraceCandidate? = null
+    private var fastUntil = startedAt
+    private var lastHigh: Long? = null
+    private var directHighObserved: Long? = null
+    private var currentLimitMs: Long? = null
+    private var currentMinRunMs = 5_000L
+    private var verificationProbe = false
+    private var hintUrgent = false
+    private var fastUrgent = false
+
+    // These are evidence categories, not claims of human activity or an indoor environment.
+    fun activityEvidence(now:Long) = if(lastMotionHint?.let { now-it<=config.motionEvidenceSeconds*1000L }==true)
+        "recent_motion_hint" else "unknown"
+    fun spatialEvidence() = if(motion==Motion.STATIONARY) "bounded_location" else motion.name.lowercase()
+    fun effectiveMotion(now:Long) = if(config.algorithmVersion>=4 && now<fastUntil) Motion.FAST else motion
+    fun chargingBoost(now:Long,charging:Boolean,lowPower:Boolean) = charging && !lowPower && config.boostCharging &&
+        effectiveMotion(now) in setOf(Motion.MOVING, Motion.FAST)
+    fun recheckDeadline() = recheckUntil
+    fun nextRecheckAt() = nextMotionRecheckAt
+
+    /** Independent passive GPS evidence can remove an operational cooldown, not rewrite active history. */
+    fun observeGps(p:TraceCandidate):Boolean {
+        if(config.algorithmVersion<4 || p.point.provider!="gps" || p.point.mock ||
+            p.point.accuracyM>config.highAccuracyM || p.ageMs !in 0..config.freshSeconds*1000L) return false
+        fun pair(a:TraceCandidate?) = a!=null && p.observedMs-a.observedMs in 1_000..config.gpsConsistencyWindowSeconds*1000L &&
+            a.point.coordinateSystem==p.point.coordinateSystem && TraceGeometry.feasible(a,p,config)
+        val prior=priorGps
+        if(pair(prior) && (prior?.point?.speedMps?:0.0)>=config.fastSpeedMps &&
+            (p.point.speedMps?:0.0)>=config.fastSpeedMps) {
+            val dt=(p.observedMs-prior!!.observedMs)/1000.0
+            val distance=TraceGeometry.distance(prior.point,p.point)
+            val upper=prior.point.accuracyM+p.point.accuracyM+
+                (maxOf(prior.point.speedMps?:0.0,p.point.speedMps?:0.0)+config.slowConsistencySpeedMps)*dt
+            if(distance>maxOf(5.0,dt*config.fastSpeedMps/2.0) && distance<=upper) {
+                if(p.receivedMs>=fastUntil && motion!=Motion.FAST) fastUrgent=true
+                fastUntil=p.receivedMs+config.fastEvidenceSeconds*1000L
+            }
+        }
+        if(prior==null || p.observedMs>prior.observedMs) priorGps=p
+        if(!p.independent) return false
+        val passive=priorPassiveGps
+        val recovery=pair(passive)
+        if(passive==null || p.observedMs>passive.observedMs) priorPassiveGps=p
+        if(!recovery) return false
+        val h=histories.getValue(Request.GPS)
+        val changed=h.retryAt>p.receivedMs || h.backoffStreak>0 || verifyAfter>p.receivedMs
+        if(changed) {
+            h.retryAt=minOf(h.retryAt,p.receivedMs);h.backoffStreak=0;h.passiveRecoveries++
+            verifyAfter=minOf(verifyAfter,p.receivedMs)
+        }
+        // Pair of independent high-quality passive fixes itself covers the high-precision target.
+        lastHigh=maxOf(lastHigh?:p.observedMs,p.observedMs)
+        provisionalAt=maxOf(provisionalAt?:p.observedMs,p.observedMs)
+        fastUrgent=false
+        return changed
+    }
+
+    fun qualityEvidence(observedAt:Long, accuracyM:Float, supported:Boolean) {
+        if(config.algorithmVersion>=4 && supported && accuracyM<=config.highAccuracyM)
+            lastHigh=maxOf(lastHigh?:observedAt,observedAt)
+    }
+
+    private fun finishRecheck(now:Long) {
+        recheckUntil=now
+        nextMotionRecheckAt=maxOf(nextMotionRecheckAt,now+config.motionRecheckCooldownSeconds*1000L)
+        hintUrgent=false
+        hintCount=0
+    }
     private var lastAcceptedHint: Long? = null
     private var hintCount = 0
     private var verifyAfter = startedAt
@@ -50,6 +123,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     private var urgent = false
 
     fun durationMs(request: Request): Long? = if (config.mode == ExperimentConfig.Mode.CONTINUOUS_GPS) null
+        else if(config.algorithmVersion>=4 && request==this.request && currentLimitMs!=null) currentLimitMs
         else (if (request == Request.GPS) config.gpsProbeSeconds else config.networkProbeSeconds) * 1000L
 
     private fun movement(now: Long, fast: Boolean = false) {
@@ -91,6 +165,9 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
             urgent = true
             attempted.clear()
         }
+        if(config.algorithmVersion>=4 && motion!=value && value in setOf(Motion.MOVING,Motion.FAST)) {
+            recheckUntil=0;hintUrgent=false;hintCount=0
+        }
         motion = value
     }
 
@@ -108,6 +185,8 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         }
         if(directLatency==null) directLatency=receivedAt-since
         directObserved=maxOf(directObserved?:observedAt,observedAt)
+        if(config.algorithmVersion>=4 && accuracyM<=config.highAccuracyM)
+            directHighObserved=maxOf(directHighObserved?:observedAt,observedAt)
         return true
     }
 
@@ -145,6 +224,21 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     }
 
     fun motionSignal(now: Long) {
+        if(config.algorithmVersion>=4) {
+            lastMotionHint=now
+            if(effectiveMotion(now) in setOf(Motion.MOVING,Motion.FAST)) return
+            if(now>=recheckUntil) {
+                if(now<nextMotionRecheckAt) return
+                recheckUntil=now+config.motionRecheckSeconds*1000L
+                nextMotionRecheckAt=recheckUntil+config.motionRecheckCooldownSeconds*1000L
+                hintUrgent=true;hintCount=0;lastAcceptedHint=null;lowPowerCheckedSinceHint=false;recheckProbes=0
+            }
+            if(lastAcceptedHint?.let { now-it>=config.motionGpsVerificationMinSpacingSeconds*1000L }!=false) {
+                hintCount++;lastAcceptedHint=now
+            }
+            if(hintCount>=config.motionGpsVerificationSignals && now>=verifyAfter && lowPowerCheckedSinceHint) hintUrgent=true
+            return
+        }
         if(config.algorithmVersion==1) {
             movement(now)
             urgent = true
@@ -220,24 +314,52 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
 
     private fun tickV3(now:Long, charging:Boolean, lowPower:Boolean, available:Set<Request>):Request {
         val latest=listOfNotNull(lastGood,provisionalAt).maxOrNull()
+        val v4=config.algorithmVersion>=4
+        val effective=effectiveMotion(now)
+        if(v4 && now>=recheckUntil) hintUrgent=false
+        val boost=v4 && chargingBoost(now,charging,lowPower)
+        val baseCadence=if(v4) 1000L * when {
+            effective==Motion.STATIONARY -> if(lowPower) config.lowStationarySeconds else config.stationarySeconds
+            lowPower -> config.lowPowerSeconds
+            effective==Motion.FAST -> if(boost) minOf(config.chargingFastSeconds,config.fastSeconds) else config.fastSeconds
+            boost -> minOf(config.chargingSeconds,config.movingSeconds)
+            else -> config.movingSeconds
+        } else freshness(charging,lowPower)
         val cadence=if(now<recheckUntil && motion in setOf(Motion.UNKNOWN,Motion.STATIONARY))
             (if(lowPower) config.lowPowerSeconds else minOf(config.movingSeconds,config.motionRecheckIntervalSeconds))*1000L
-            else freshness(charging,lowPower)
-        val fresh=latest?.let { now-it<=cadence }?:false
+            else baseCadence
+        val highNeeded=v4 && !lowPower && (effective==Motion.FAST || boost)
+        val highFresh=lastHigh?.let { now-it<=cadence }==true
+        val normalFresh=latest?.let { now-it<=cadence }?:false
+        val fresh=if(highNeeded && Request.GPS in available && now>=histories.getValue(Request.GPS).retryAt)
+            highFresh else normalFresh
         if(request!=Request.PASSIVE) {
             val expired=now-since>=requireNotNull(durationMs(request))
             val unavailable=request !in available
-            if(unavailable || expired || ((directObserved!=null || externalSupport) && now-since>=5_000)) {
+            val directSufficient=directObserved!=null && (!v4 || !highNeeded || request!=Request.GPS || directHighObserved!=null)
+            val externalSufficient=externalSupport && (!highNeeded || highFresh)
+            val satisfied=(directSufficient && now-since>=if(lowPower) 5_000L else currentMinRunMs) ||
+                (externalSufficient && !directSufficient && now-since>=5_000)
+            if(unavailable || expired || if(v4) satisfied else ((directObserved!=null || externalSupport) && now-since>=5_000)) {
                 val h=histories.getValue(request)
                 val outcome=when {
                     directObserved!=null -> {
-                        h.successes++;h.failures=0;h.retryAt=now;h.lastSuccess=now
+                        h.successes++;h.failures=0;h.lastSuccess=now
+                        val belowTarget=v4 && highNeeded && request==Request.GPS && directHighObserved==null
+                        if(belowTarget) {
+                            h.backoffStreak=minOf(30,h.backoffStreak+1)
+                            var seconds=config.initialBackoffSeconds.toLong()
+                            repeat(h.backoffStreak-1) { seconds=minOf(config.maxBackoffSeconds.toLong(),seconds*config.backoffMultiplier) }
+                            if(effective==Motion.FAST) seconds=minOf(seconds,config.fastGpsBackoffSeconds.toLong())
+                            h.retryAt=now+seconds*1000L
+                        } else { h.backoffStreak=0;h.retryAt=now }
+                        if(v4 && directHighObserved!=null) lastHigh=maxOf(lastHigh?:directHighObserved!!,directHighObserved!!)
                         h.accuracyM=directAccuracy;h.latencyMs=directLatency
                         provisionalAt=maxOf(provisionalAt?:directObserved!!,directObserved!!)
                         attempted.clear()
-                        "usable_direct"
+                        if(belowTarget) "usable_below_high_target" else "usable_direct"
                     }
-                    externalSupport -> {
+                    (if(v4) externalSufficient else externalSupport) -> {
                         // Other callbacks satisfied freshness, but did not establish source success/failure.
                         attempted.clear()
                         "satisfied_by_other_callback"
@@ -245,22 +367,33 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                     unavailable -> "unavailable"
                     else -> {
                         h.failures=minOf(30,h.failures+1)
+                        h.backoffStreak=minOf(30,h.backoffStreak+1)
                         var seconds=config.initialBackoffSeconds.toLong()
-                        repeat(h.failures-1) {
+                        repeat((if(v4) h.backoffStreak else h.failures)-1) {
                             seconds=minOf(config.maxBackoffSeconds.toLong(),seconds*config.backoffMultiplier)
                         }
+                        if(v4 && request==Request.GPS && effective==Motion.FAST && !lowPower)
+                            seconds=minOf(seconds,config.fastGpsBackoffSeconds.toLong())
                         h.retryAt=now+seconds*1000L
                         "no_usable_direct_fix"
                     }
                 }
                 if(now<recheckUntil && request!=Request.GPS) lowPowerCheckedSinceHint=true
+                if(v4 && (verificationProbe || (now<recheckUntil && recheckProbes>=config.motionRecheckMaxProbes))) {
+                    finishRecheck(now)
+                }
                 lastResult=ProbeResult(outcome,request,directProvider,directAccuracy,directLatency)
                 request=Request.PASSIVE;lastActiveEnd=now;since=now
                 nextProbe=now+5_000
             }
             return request
         }
-        if((!urgent && fresh) || now-lastActiveEnd<5_000 || now<nextProbe) return request
+        // High-quality passive observations satisfy the demand even when a hint is pending.
+        if(v4 && highFresh && normalFresh) {
+            hintUrgent=false;fastUrgent=false;urgent=false
+        }
+        if(v4 && lowPower && normalFresh && recheckProbes>0) hintUrgent=false
+        if((!urgent && !hintUrgent && !fastUrgent && fresh) || now-lastActiveEnd<5_000 || now<nextProbe) return request
         // Independent cooldowns survive success, passive evidence and motion hints from other sources.
         val eligible=available.filter { now>=histories.getValue(it).retryAt }
         if(eligible.isEmpty()) {
@@ -280,7 +413,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                     h.latencyMs?:Long.MAX_VALUE else Long.MAX_VALUE
             }
         )
-        val moving=motion==Motion.MOVING || motion==Motion.FAST
+        val moving=effective==Motion.MOVING || effective==Motion.FAST
         val verification=!moving && !lowPower && now<recheckUntil && lowPowerCheckedSinceHint &&
             hintCount>=config.motionGpsVerificationSignals && now>=verifyAfter && Request.GPS in eligible
         val order=if(moving || verification) listOf(Request.GPS)+lowPowerOrder else lowPowerOrder+Request.GPS
@@ -294,14 +427,20 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
             verification && candidate==Request.GPS -> "repeated_motion_hint_verification"
             candidate==Request.GPS -> "low_power_sources_unavailable_or_unusable"
             moving -> "gps_unavailable_or_backoff"
-            urgent -> "motion_hint_low_power_recheck"
+            urgent || hintUrgent -> "motion_hint_low_power_recheck"
             else -> "low_power_first"
         }
+        verificationProbe=v4 && candidate==Request.GPS && !moving && now<recheckUntil
         if(candidate==Request.GPS && !moving && now<recheckUntil) {
-            hintCount=0;verifyAfter=now+config.motionRecheckSeconds*1000L
+            hintCount=0;verifyAfter=now+(if(v4) config.boundedGpsVerificationCooldownSeconds else config.motionRecheckSeconds)*1000L
         }
-        request=candidate;since=now;urgent=false
-        directAccuracy=null;directProvider=null;directLatency=null;directObserved=null;externalSupport=false
+        if(v4 && now<recheckUntil) recheckProbes++
+        request=candidate;since=now;urgent=false;hintUrgent=false;fastUrgent=false
+        currentLimitMs=if(v4 && candidate==Request.GPS && effective==Motion.FAST && !lowPower)
+            config.fastGpsProbeSeconds*1000L else (if(candidate==Request.GPS) config.gpsProbeSeconds else config.networkProbeSeconds)*1000L
+        currentMinRunMs=if(v4 && candidate==Request.GPS && effective==Motion.FAST && !lowPower)
+            config.fastGpsMinRunSeconds*1000L else 5_000L
+        directAccuracy=null;directProvider=null;directLatency=null;directObserved=null;directHighObserved=null;externalSupport=false
         return request
     }
 

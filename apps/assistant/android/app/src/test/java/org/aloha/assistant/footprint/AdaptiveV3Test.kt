@@ -15,7 +15,7 @@ class AdaptiveV3Test {
             t,0,true,null)
         return TraceAnalysis.Decision(p,Quality.PRECISE,segment,true,"test")
     }
-    private fun stationary():TraceMotion = TraceMotion(ExperimentConfig()).apply {
+    private fun stationary():TraceMotion = TraceMotion(ExperimentConfig.v3()).apply {
         accept(fix(0,segment=true));accept(fix(60_000));accept(fix(120_000))
         assertEquals(Motion.STATIONARY,state)
     }
@@ -38,14 +38,14 @@ class AdaptiveV3Test {
         assertEquals(Motion.STATIONARY,m.state)
         assertEquals(Motion.STATIONARY,m.accept(fix(305_000,80.0,segment=true)))
         assertEquals(Motion.MOVING,m.accept(fix(315_000,95.0)))
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(315_000,true,false)
         p.setMotion(m.state)
         assertEquals(Request.GPS,p.at(345_000))
     }
 
     @Test fun startupAndStationaryRefreshPreferLowPowerAndLearnSuccessfulSource() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         assertEquals(Request.FUSED,p.at(0))
         assertEquals(Request.PASSIVE,p.at(20_000))
         assertEquals(Request.NETWORK,p.at(25_000))
@@ -59,7 +59,7 @@ class AdaptiveV3Test {
     }
 
     @Test fun gpsBackoffSurvivesOtherSourceSuccessAndDelaysGrowIndependently() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         p.setMotion(Motion.MOVING)
         assertEquals(Request.GPS,p.at(0))
         assertEquals(Request.PASSIVE,p.at(30_000))
@@ -81,7 +81,7 @@ class AdaptiveV3Test {
     }
 
     @Test fun otherCallbackDoesNotCreditGpsOrClearPreviousFailure() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         p.setMotion(Motion.MOVING)
         assertEquals(Request.GPS,p.at(0))
         assertEquals(Request.PASSIVE,p.at(30_000))
@@ -103,7 +103,7 @@ class AdaptiveV3Test {
     }
 
     @Test fun stationaryFallbackDoesNotStarveGpsWhenBothLowPowerSourcesFail() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         p.setMotion(Motion.STATIONARY)
         assertEquals(Request.FUSED,p.at(0))
         assertEquals(Request.PASSIVE,p.at(20_000))
@@ -115,7 +115,7 @@ class AdaptiveV3Test {
     }
 
     @Test fun motionHintRechecksLowPowerFirstAndRepeatedSpacedHintsAllowBoundedGpsVerification() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(0,true,false)
         assertEquals(Request.PASSIVE,p.at(20_000))
         p.motionSignal(20_000)
@@ -135,7 +135,7 @@ class AdaptiveV3Test {
     }
 
     @Test fun providerRemovalIsNotFailureAndUnavailableProvidersStayOff() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v3())
         assertEquals(Request.PASSIVE,p.at(0,false,false,false))
         assertEquals(Request.NETWORK,p.at(5_000,false,true,false))
         assertEquals(Request.PASSIVE,p.at(10_000,false,false,false))
@@ -145,6 +145,6 @@ class AdaptiveV3Test {
 
     @Test(expected=IllegalArgumentException::class)
     fun stationaryEvidenceBudgetMustCoverRefreshAndConfirmation() {
-        ExperimentConfig(motionEvidenceSeconds=180)
+        ExperimentConfig(algorithmVersion=3,motionEvidenceSeconds=180)
     }
 }

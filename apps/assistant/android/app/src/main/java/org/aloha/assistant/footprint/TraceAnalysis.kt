@@ -59,6 +59,33 @@ internal class TraceAnalysis(private val c: ExperimentConfig) {
     private var anchor: TraceCandidate?=null
     private var provisional: TraceCandidate?=null
     private var lastEvaluation=Long.MIN_VALUE
+    private val gpsReferences=ArrayDeque<TraceCandidate>()
+
+    /** Do not infer a false return to a stale network coordinate. Two mutually
+     * compatible high-quality, slow GPS observations must bracket and contradict
+     * the candidate (a very recent prior pair may temporarily veto scheduling)
+     * even after accounting for reported uncertainty and time.
+     * This is bounded, conservative derived evidence; not an L0 admission rule. */
+    private fun referenceGps(p:TraceCandidate)=eligible(p) && p.point.provider=="gps" &&
+        p.point.accuracyM<=c.highAccuracyM && p.point.speedMps?.let { it in 0.0..c.slowConsistencySpeedMps.toDouble() }==true
+    private fun crossSourceConflict(p:TraceCandidate, refs:List<TraceCandidate>, scheduling:Boolean=false):Boolean {
+        if(c.algorithmVersion<4 || p.point.provider=="gps") return false
+        val local=refs.filter {
+            referenceGps(it) && it.point.coordinateSystem==p.point.coordinateSystem &&
+                abs(it.observedMs-p.observedMs)<=c.gpsConsistencyWindowSeconds*1000L
+        }.sortedBy { it.observedMs }
+        // Near-time pairs must themselves be compatible with the conservative slow-motion bound.
+        fun reachable(a:TraceCandidate,b:TraceCandidate):Boolean =
+            TraceGeometry.distance(a.point,b.point)<=a.point.accuracyM+b.point.accuracyM+
+                c.slowConsistencySpeedMps*abs(a.observedMs-b.observedMs)/1000.0
+        return local.zipWithNext().any { (a,b) ->
+            b.observedMs-a.observedMs in 1_000..c.gpsConsistencyWindowSeconds*1000L &&
+                (p.observedMs in a.observedMs..b.observedMs ||
+                    (scheduling && p.observedMs-b.observedMs in 0..5_000L)) &&
+                reachable(a,b) && !reachable(a,p) && !reachable(b,p)
+        }
+    }
+    private fun knownGps()=(gpsReferences.toList()+pending.filter(::referenceGps)).distinctBy { it.id }
     private fun eligible(p: TraceCandidate)=!p.point.mock && p.ageMs in 0..c.freshSeconds*1000L &&
         p.point.accuracyM<=c.coarseAccuracyM
 
@@ -66,10 +93,12 @@ internal class TraceAnalysis(private val c: ExperimentConfig) {
      * This is only a scheduling hint, not a finalized credibility decision. */
     fun compatiblePrecise(p: TraceCandidate): Boolean =
         eligible(p) && p.point.accuracyM <= c.accuracyM &&
-            (anchor?.let { TraceGeometry.feasible(it,p,c) } != false)
+            (anchor?.let { TraceGeometry.feasible(it,p,c) } != false) &&
+            (c.algorithmVersion<4 || !crossSourceConflict(p,knownGps(),scheduling=true))
 
     fun provisionalSupport(p: TraceCandidate): Boolean {
         if (!eligible(p) || p.point.accuracyM>c.accuracyM) return false
+        if(c.algorithmVersion>=4 && crossSourceConflict(p,knownGps(),scheduling=true)) return false
         val prior=provisional
         val confirmed=anchor
         if (confirmed!=null && !TraceGeometry.feasible(confirmed,p,c)) return false
@@ -99,8 +128,13 @@ internal class TraceAnalysis(private val c: ExperimentConfig) {
         // Max-weight feasible subsequence of a bounded window, anchored to previous confirmed evidence.
         val scores=DoubleArray(sorted.size){-1.0}; val prev=IntArray(sorted.size){-1}
         val old=anchor
+        val conflicting=if(c.algorithmVersion>=4) {
+            val refs=knownGps()
+            sorted.filter { crossSourceConflict(it,refs) }.map { it.id }.toSet()
+        } else emptySet()
         for (j in sorted.indices) {
             val p=sorted[j]
+            if(p.id in conflicting) continue
             val weight=when {
                 p.point.accuracyM<=c.accuracyM && p.point.provider=="gps" -> 3.0
                 p.point.accuracyM<=c.accuracyM -> 2.0
@@ -120,11 +154,16 @@ internal class TraceAnalysis(private val c: ExperimentConfig) {
             val previous=anchor
             val full=now-p.receivedMs>=c.confirmationSeconds*1000L
             if(p.id !in chosen || (previous!=null && p.observedMs<previous.observedMs)) {
-                Decision(p,Quality.CONFLICT,false,full,"inconsistent_path")
+                Decision(p,Quality.CONFLICT,false,full,if(p.id in conflicting) "cross_source_slow_gps_conflict" else "inconsistent_path")
             } else {
                 val gap=previous==null || p.observedMs-previous.observedMs>c.gapSeconds*1000L ||
                     previous.point.coordinateSystem!=p.point.coordinateSystem
                 anchor=p
+                if(c.algorithmVersion>=4 && referenceGps(p)) {
+                    gpsReferences.addLast(p)
+                    while(gpsReferences.size>32 || p.observedMs-gpsReferences.first().observedMs>c.gpsConsistencyWindowSeconds*2000L)
+                        gpsReferences.removeFirst()
+                }
                 val quality=when {
                     p.point.accuracyM<=c.highAccuracyM -> Quality.HIGH
                     p.point.accuracyM<=c.accuracyM -> Quality.PRECISE
@@ -149,6 +188,7 @@ internal class TraceMotion(private val c: ExperimentConfig) {
     private var stableCount=0
     private var lastPrecise: Long?=null
     private var lastObservation: Long?=null
+    private var lastFast: TraceCandidate?=null
 
     fun hint() {
         if(c.algorithmVersion >= 3) return // A sensor hint requests a recheck; it is not displacement evidence.
@@ -158,6 +198,9 @@ internal class TraceMotion(private val c: ExperimentConfig) {
     private fun evidenceWindowMs() = (if(c.algorithmVersion>=3) c.motionEvidenceSeconds else c.gapSeconds)*1000L
     fun expire(now: Long) {
         val evidenceMs = evidenceWindowMs()
+        if(c.algorithmVersion>=4 && state==SamplingPolicy.Motion.FAST &&
+            lastFast?.let { now-it.observedMs>c.fastEvidenceSeconds*1000L }!=false)
+            state=SamplingPolicy.Motion.MOVING
         if(lastObservation?.let { now-it>evidenceMs }==true) {
             state=SamplingPolicy.Motion.UNKNOWN
             anchor=null;movementFirst=null;movementCount=0;stableCount=0
@@ -178,17 +221,25 @@ internal class TraceMotion(private val c: ExperimentConfig) {
             a.point.coordinateSystem!=p.point.coordinateSystem) {
             anchor=p;state=SamplingPolicy.Motion.UNKNOWN;movementFirst=null;movementCount=0
             stableSince=t;stableCount=if(d.precise)1 else 0
+            if(c.algorithmVersion>=4 && d.precise && p.point.provider=="gps" && p.point.accuracyM<=c.highAccuracyM &&
+                (p.point.speedMps?:0.0)>=c.fastSpeedMps) lastFast=p
             return state
         }
         val outside=TraceGeometry.distance(a.point,p.point)>max(c.anchorRadiusM.toDouble(),(a.point.accuracyM+p.point.accuracyM).toDouble())
         val speed=p.point.speedMps ?: 0.0
+        val fastPoint=d.precise && p.point.provider=="gps" && p.point.accuracyM<=c.highAccuracyM && speed>=c.fastSpeedMps
+        val fastPair=fastPoint && lastFast?.let { q ->
+            t-q.observedMs in 1_000..c.fastEvidenceSeconds*1000L &&
+                q.point.coordinateSystem==p.point.coordinateSystem && TraceGeometry.feasible(q,p,c) &&
+                TraceGeometry.distance(q.point,p.point)>max(5.0,(t-q.observedMs)/1000.0*c.fastSpeedMps/2.0)
+        }==true
+        if(c.algorithmVersion>=4 && fastPoint) lastFast=p
         if(outside) {
             if(c.algorithmVersion>=3) stableCount=0
             if(movementFirst==null || (c.algorithmVersion>=3 && t-(movementFirst?.observedMs?:t)>evidenceWindowMs())) { movementFirst=p;movementCount=1 }
             else movementCount++
             if(movementCount>=c.movementCount && t-(movementFirst?.observedMs?:t)>=c.movementConfirmSeconds*1000L) {
-                state=if(d.precise && p.point.provider=="gps" && p.point.accuracyM<=c.highAccuracyM &&
-                    speed>=c.fastSpeedMps) SamplingPolicy.Motion.FAST else SamplingPolicy.Motion.MOVING
+                state=if(if(c.algorithmVersion>=4) fastPair else fastPoint) SamplingPolicy.Motion.FAST else SamplingPolicy.Motion.MOVING
                 anchor=p; movementFirst=null;movementCount=0;stableSince=t;stableCount=if(d.precise)1 else 0
             }
         } else {
@@ -199,6 +250,10 @@ internal class TraceMotion(private val c: ExperimentConfig) {
                 } else stableCount++
                 if(stableCount>=c.stableCount && t-stableSince>=c.stableSeconds*1000L) state=SamplingPolicy.Motion.STATIONARY
             }
+        }
+        if(c.algorithmVersion>=4 && fastPair) {
+            state=SamplingPolicy.Motion.FAST
+            anchor=p;movementFirst=null;movementCount=0;stableSince=t;stableCount=0
         }
         return state
     }
@@ -232,9 +287,11 @@ internal class TraceSampler(private val c: ExperimentConfig) {
         val distance=TraceGeometry.distance(last.point,p.point)
         val minDistance=max(c.sampleDistanceM.toDouble(),(last.point.accuracyM+p.point.accuracyM).toDouble())
         val target=when {
-            motion==SamplingPolicy.Motion.STATIONARY -> if(p.lowPower)c.lowStationarySeconds else if(p.charging&&c.boostCharging)c.chargingStationarySeconds else c.stationarySeconds
+            motion==SamplingPolicy.Motion.STATIONARY -> if(p.lowPower)c.lowStationarySeconds else if(c.algorithmVersion<4 && p.charging&&c.boostCharging)c.chargingStationarySeconds else c.stationarySeconds
             p.lowPower -> c.lowPowerSeconds
-            p.charging&&c.boostCharging -> c.chargingSeconds
+            c.algorithmVersion>=4 && p.charging && c.boostCharging && motion==SamplingPolicy.Motion.FAST -> minOf(c.chargingFastSeconds,c.fastSeconds)
+            c.algorithmVersion>=4 && p.charging && c.boostCharging && motion==SamplingPolicy.Motion.MOVING -> minOf(c.chargingSeconds,c.movingSeconds)
+            c.algorithmVersion<4 && p.charging&&c.boostCharging -> c.chargingSeconds
             motion==SamplingPolicy.Motion.FAST -> c.fastSeconds
             else -> c.movingSeconds
         }

@@ -141,17 +141,17 @@ class MainActivity : Activity() {
             toast("请先停止记录并等待完成 / Stop and wait first")
             return
         }
-        val presets = arrayOf("均衡（V3 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
+        val presets = arrayOf("均衡（V4 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
             "V1 Enhanced（原版）", "V1 Legacy（旧 API）", "持续 GPS / Continuous GPS",
-            "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
+            "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "V3 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
             "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON")
         AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
             .setItems(presets) { _, which ->
                 when(which) {
-                    9 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    10 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
                     },83)
-                    10 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    11 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE);type="application/json"
                         putExtra(Intent.EXTRA_TITLE,"footprint-config.json")
                     },84)
@@ -165,6 +165,7 @@ class MainActivity : Activity() {
                             5 -> ExperimentConfig.continuous()
                             6 -> ExperimentConfig.passive()
                             7 -> ExperimentConfig.v2()
+                            8 -> ExperimentConfig.v3()
                             else -> ExperimentConfig.load(this)
                         }
                         editConfig(selected)
