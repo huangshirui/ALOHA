@@ -83,6 +83,8 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
             verifyAfter=minOf(verifyAfter,p.receivedMs)
         }
         // Pair of independent high-quality passive fixes itself covers the high-precision target.
+        // Start a new source-selection round: a recovered GPS should regain moving priority.
+        if(request==Request.PASSIVE) attempted.clear()
         lastHigh=maxOf(lastHigh?:p.observedMs,p.observedMs)
         provisionalAt=maxOf(provisionalAt?:p.observedMs,p.observedMs)
         fastUrgent=false
