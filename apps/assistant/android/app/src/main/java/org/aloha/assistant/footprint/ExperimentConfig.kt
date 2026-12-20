@@ -11,7 +11,7 @@ internal data class ExperimentConfig(
     val usePassive: Boolean = true,
     val useMotionSensor: Boolean = true,
     val wakeCheckSeconds: Int = 120,
-    val movingSeconds: Int = 30,
+    val movingSeconds: Int = 15,
     val fastSeconds: Int = 8,
     val stationarySeconds: Int = 180,
     val lowPowerSeconds: Int = 45,
@@ -23,7 +23,7 @@ internal data class ExperimentConfig(
     val anchorRadiusM: Int = 60,
     val stableSeconds: Int = 120,
     val fastSpeedMps: Int = 8,
-    val algorithmVersion: Int = 4,
+    val algorithmVersion: Int = 5,
     val useGps: Boolean = true,
     val useNetwork: Boolean = true,
     val highAccuracyM: Int = 25,
@@ -63,13 +63,25 @@ internal data class ExperimentConfig(
     val fastGpsMinRunSeconds: Int = 15,
     val chargingFastSeconds: Int = 5,
     val chargingIntervalSeconds: Int = 2,
-    val fastEvidenceSeconds: Int = 60
+    val fastEvidenceSeconds: Int = 60,
+    val movingGpsMinRunSeconds: Int = 15,
+    val preferHighAccuracyMoving: Boolean = true,
+    val passiveIntervalSeconds: Int = 5,
+    val useStepCounter: Boolean = true,
+    val stepBatchSeconds: Int = 10,
+    val stepEpisodeIdleSeconds: Int = 60,
+    val stepEpisodeMinSteps: Int = 5,
+    val discoveryWindowSeconds: Int = 60,
+    val discoveryGpsCooldownSeconds: Int = 180,
+    val discoveryDisplacementM: Int = 25,
+    val useGnssStatus: Boolean = true,
+    val gnssStatusIntervalSeconds: Int = 10
 ) {
     enum class Mode { ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY }
     init {
         require(mode != Mode.PASSIVE_ONLY || usePassive)
         require(mode != Mode.CONTINUOUS_GPS || useGps)
-        require(algorithmVersion in 1..4)
+        require(algorithmVersion in 1..5)
         require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
         require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
         require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
@@ -93,6 +105,12 @@ internal data class ExperimentConfig(
         require(fastGpsMinRunSeconds in 5..fastGpsProbeSeconds)
         require(chargingFastSeconds in 3..120 && chargingIntervalSeconds in 1..30)
         require(fastEvidenceSeconds in 10..180)
+        require(movingGpsMinRunSeconds in 5..120)
+        if(algorithmVersion>=5 && mode==Mode.ADAPTIVE) require(movingGpsMinRunSeconds<=gpsProbeSeconds)
+        require(passiveIntervalSeconds in 0..60 && stepBatchSeconds in 1..60)
+        require(stepEpisodeIdleSeconds in 20..300 && stepEpisodeMinSteps in 1..30)
+        require(discoveryWindowSeconds in 15..180 && discoveryGpsCooldownSeconds in 60..900)
+        require(discoveryDisplacementM in 10..100 && gnssStatusIntervalSeconds in 2..60)
         require(motionRecheckIntervalSeconds in 5..60 && motionRecheckIntervalSeconds <= motionRecheckSeconds)
         require(motionGpsVerificationSignals in 2..10)
         require(motionGpsVerificationMinSpacingSeconds in 5..60 && motionGpsVerificationMinSpacingSeconds < motionRecheckSeconds)
@@ -103,7 +121,8 @@ internal data class ExperimentConfig(
         }
     }
     fun label(): String = when (this) {
-        ExperimentConfig() -> "V4 均衡 / Balanced"
+        ExperimentConfig() -> "V5 均衡 / Balanced"
+        v4() -> "V4 均衡 / Balanced"
         v3() -> "V3 均衡 / Balanced"
         v2() -> "V2 均衡 / Balanced"
         precise() -> "高精度 / Precise"
@@ -174,21 +193,41 @@ internal data class ExperimentConfig(
         put("chargingFastSeconds", chargingFastSeconds)
         put("chargingIntervalSeconds", chargingIntervalSeconds)
         put("fastEvidenceSeconds", fastEvidenceSeconds)
+        put("movingGpsMinRunSeconds", movingGpsMinRunSeconds)
+        put("preferHighAccuracyMoving", preferHighAccuracyMoving)
+        put("passiveIntervalSeconds", passiveIntervalSeconds)
+        put("useStepCounter", useStepCounter)
+        put("stepBatchSeconds", stepBatchSeconds)
+        put("stepEpisodeIdleSeconds", stepEpisodeIdleSeconds)
+        put("stepEpisodeMinSteps", stepEpisodeMinSteps)
+        put("discoveryWindowSeconds", discoveryWindowSeconds)
+        put("discoveryGpsCooldownSeconds", discoveryGpsCooldownSeconds)
+        put("discoveryDisplacementM", discoveryDisplacementM)
+        put("useGnssStatus", useGnssStatus)
+        put("gnssStatusIntervalSeconds", gnssStatusIntervalSeconds)
     }
     companion object {
-        fun v3() = ExperimentConfig(algorithmVersion = 3)
-        fun v2() = ExperimentConfig(algorithmVersion = 2)
+        fun v4() = ExperimentConfig(algorithmVersion = 4, movingSeconds = 30)
+        fun v3() = v4().copy(algorithmVersion = 3)
+        fun v2() = v4().copy(algorithmVersion = 2)
         fun v1() = ExperimentConfig(algorithmVersion = 1, movingSeconds = 20, anchorRadiusM = 35)
         fun legacy() = v1().copy(useModernRequests = false, preferFused = false,
             wakeCheckSeconds = 0, fastSeconds = 20)
-        fun precise() = ExperimentConfig(minSampleSeconds = 3, sampleDistanceM = 15, movingSeconds = 20)
+        fun precise() = ExperimentConfig(minSampleSeconds = 3, sampleDistanceM = 15, movingSeconds = 10, intervalSeconds = 3)
         fun economy() = ExperimentConfig(minSampleSeconds = 10, sampleDistanceM = 50, movingSeconds = 60)
 
         fun continuous() = ExperimentConfig(mode = Mode.CONTINUOUS_GPS, usePassive = false,
             useMotionSensor = false, preferFused = false, intervalSeconds = 5, wakeCheckSeconds = 0)
         fun passive() = ExperimentConfig(mode = Mode.PASSIVE_ONLY, useMotionSensor = false, wakeCheckSeconds = 0)
         fun parse(obj: JSONObject): ExperimentConfig {
-            val defaults = if (obj.length() > 0 && !obj.has("algorithmVersion")) v1() else ExperimentConfig()
+            val defaults = when {
+                obj.length() > 0 && !obj.has("algorithmVersion") -> v1()
+                obj.optInt("algorithmVersion",5) == 1 -> v1()
+                obj.optInt("algorithmVersion",5) == 2 -> v2()
+                obj.optInt("algorithmVersion",5) == 3 -> v3()
+                obj.optInt("algorithmVersion",5) == 4 -> v4()
+                else -> ExperimentConfig()
+            }
             val keys = defaults.json().keys().asSequence().toSet()
             require(obj.keys().asSequence().all { it in keys }) { "Unknown configuration field" }
             for (key in keys) {
@@ -261,7 +300,19 @@ internal data class ExperimentConfig(
                 fastGpsMinRunSeconds = obj.optInt("fastGpsMinRunSeconds", defaults.fastGpsMinRunSeconds),
                 chargingFastSeconds = obj.optInt("chargingFastSeconds", defaults.chargingFastSeconds),
                 chargingIntervalSeconds = obj.optInt("chargingIntervalSeconds", defaults.chargingIntervalSeconds),
-                fastEvidenceSeconds = obj.optInt("fastEvidenceSeconds", defaults.fastEvidenceSeconds)
+                fastEvidenceSeconds = obj.optInt("fastEvidenceSeconds", defaults.fastEvidenceSeconds),
+                movingGpsMinRunSeconds = obj.optInt("movingGpsMinRunSeconds", defaults.movingGpsMinRunSeconds),
+                preferHighAccuracyMoving = obj.optBoolean("preferHighAccuracyMoving", defaults.preferHighAccuracyMoving),
+                passiveIntervalSeconds = obj.optInt("passiveIntervalSeconds", defaults.passiveIntervalSeconds),
+                useStepCounter = obj.optBoolean("useStepCounter", defaults.useStepCounter),
+                stepBatchSeconds = obj.optInt("stepBatchSeconds", defaults.stepBatchSeconds),
+                stepEpisodeIdleSeconds = obj.optInt("stepEpisodeIdleSeconds", defaults.stepEpisodeIdleSeconds),
+                stepEpisodeMinSteps = obj.optInt("stepEpisodeMinSteps", defaults.stepEpisodeMinSteps),
+                discoveryWindowSeconds = obj.optInt("discoveryWindowSeconds", defaults.discoveryWindowSeconds),
+                discoveryGpsCooldownSeconds = obj.optInt("discoveryGpsCooldownSeconds", defaults.discoveryGpsCooldownSeconds),
+                discoveryDisplacementM = obj.optInt("discoveryDisplacementM", defaults.discoveryDisplacementM),
+                useGnssStatus = obj.optBoolean("useGnssStatus", defaults.useGnssStatus),
+                gnssStatusIntervalSeconds = obj.optInt("gnssStatusIntervalSeconds", defaults.gnssStatusIntervalSeconds)
             )
         }
         fun load(context: Context): ExperimentConfig = parse(JSONObject(

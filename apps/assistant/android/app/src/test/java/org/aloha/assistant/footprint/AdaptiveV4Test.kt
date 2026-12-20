@@ -16,7 +16,7 @@ class AdaptiveV4Test {
         t,0,independent,null)
 
     @Test fun chargingBoostRequiresSpatialMovementAndNoPowerSave() {
-        val c=ExperimentConfig(chargingStationarySeconds=30)
+        val c=ExperimentConfig.v4().copy(chargingStationarySeconds=30)
         val bounded=SamplingPolicy(0,c)
         bounded.setMotion(Motion.STATIONARY)
         bounded.supportedFixV3(0,true,false)
@@ -38,7 +38,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun independentPassiveGpsUnlocksCooldownButPreservesFailuresAndSkipsImmediateProbe() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.setMotion(Motion.MOVING)
         assertEquals(Request.GPS,p.at(0))
         assertEquals(Request.PASSIVE,p.at(30_000))
@@ -61,7 +61,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun repeatedHintsCannotExtendEpisodeAndProbeBudget() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(0,true,false)
         p.motionSignal(10_000)
         assertEquals(130_000L,p.recheckDeadline())
@@ -88,7 +88,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun boundedVerificationCooldownSurvivesRepeatedMotionCues() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(0,true,false)
         p.motionSignal(10_000)
         assertEquals(Request.FUSED,p.at(10_000))
@@ -109,7 +109,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun crossSourceSlowGpsSequenceRejectsSyntheticReturnJumpButKeepsRawCandidateAssessment() {
-        val a=TraceAnalysis(ExperimentConfig())
+        val a=TraceAnalysis(ExperimentConfig.v4())
         val pts=listOf(fix(0,0.0),fix(10_000,7.0),fix(15_000,-200.0,"network",30f,null),
             fix(20_000,15.0),fix(30_000,20.0))
         pts.forEach { a.offer(it) }
@@ -122,14 +122,14 @@ class AdaptiveV4Test {
     }
 
     @Test fun oneGpsPointOrVehicleMotionDoesNotApplySlowCrossSourceGate() {
-        val a=TraceAnalysis(ExperimentConfig())
+        val a=TraceAnalysis(ExperimentConfig.v4())
         listOf(fix(0,0.0,speed=15.0),fix(10_000,100.0,"network",30f,null),fix(20_000,300.0,speed=15.0))
             .forEach { a.offer(it) }
         assertTrue(a.evaluate(60_000).all { it.precise })
     }
 
     @Test fun corroboratedFastGpsEvidenceEscalatesBeforeDelayedStateAndExpires() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.observeGps(fix(0,0.0,speed=12.0))
         assertEquals(Motion.UNKNOWN,p.effectiveMotion(1_000))
         p.observeGps(fix(5_000,60.0,speed=12.0))
@@ -145,7 +145,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun gpsBelowHighTargetDoesNotCauseImmediateRepeat() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.setMotion(Motion.FAST)
         assertEquals(Request.GPS,p.at(0))
         p.directFix(1_000,1_000,"gps",30f)
@@ -157,7 +157,7 @@ class AdaptiveV4Test {
     }
 
     @Test fun trueFastMovementCapsGpsFailureBackoffAndPowerSaveDoesNotUseFastLimit() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v4())
         p.setMotion(Motion.FAST)
         assertEquals(Request.GPS,p.at(0,network=false,fused=false))
         assertEquals(Request.PASSIVE,p.at(45_000))
@@ -166,7 +166,7 @@ class AdaptiveV4Test {
         assertEquals(Request.GPS,p.at(180_000,network=false,fused=false))
         assertEquals(Request.PASSIVE,p.at(225_000))
         assertEquals(285_000L,p.history().getValue(Request.GPS).retryAt)
-        val low=SamplingPolicy(0,ExperimentConfig())
+        val low=SamplingPolicy(0,ExperimentConfig.v4())
         low.setMotion(Motion.FAST)
         assertEquals(Request.GPS,low.at(0,charging=true,low=true,network=false,fused=false))
         assertEquals(30_000L,low.durationMs(Request.GPS))

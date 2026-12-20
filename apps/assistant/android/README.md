@@ -287,3 +287,42 @@ No real device verification, production authentication/transport, native-Web
 record bridge, cloud sync, maps, stop inference, reboot auto-resume or
 long-term backup/recovery yet. A foreground service can be killed by OS or
 vendor policy. No real personal data in automated fixtures or logs.
+
+## V5 (0.6.0-dev) L0 validation / 原始采集验证
+
+V5 Balanced targets 15 s while moving (5 s request interval). Prefer high
+accuracy during movement, with a 15 s minimum direct GPS probe, bounded
+maximum and existing per-provider retry rules. An optional cumulative step
+counter (Activity Recognition permission on Android 10+) or repeated
+position shifts with recent motion evidence may open one bounded early
+GPS opportunity; no motion classification is asserted by a step alone.
+Low-power mode and provider backoff still apply. Stationary charging
+does not boost sampling. V4 is retained for comparison.
+
+New configuration JSON fields: movingGpsMinRunSeconds (15),
+preferHighAccuracyMoving (true), passiveIntervalSeconds (5),
+useStepCounter (true), stepBatchSeconds (10), stepEpisodeIdleSeconds (60),
+stepEpisodeMinSteps (5), discoveryWindowSeconds (60),
+discoveryGpsCooldownSeconds (180), discoveryDisplacementM (25),
+useGnssStatus (true), gnssStatusIntervalSeconds (10).
+GPS satellite-status summaries are collected only inside an active GPS
+probe; they are not raw GNSS measurements or a separate GNSS request.
+Step counter deliveries and GNSS summaries are exported as kind=event;
+raw fix schemaVersion=2 adds optional speed/bearing/vertical/time
+uncertainties and schedulingAdmission. Structurally valid stale and
+missing-accuracy fixes are retained without driving the policy. Identical
+fix deliveries share a raw ID, with distinct callback provenance recorded.
+No L1 reconstruction or background restart change.
+
+Validation signing / 测试签名: package remains org.aloha.assistant.
+The isolated Android debug workflow can use repository Actions secrets
+ALOHA_ANDROID_TEST_KEYSTORE_B64 (base64 of a private PKCS12 keystore with
+alias aloha-test) and ALOHA_ANDROID_TEST_KEYSTORE_PASSWORD (same key/store
+password). The repository owner must create and retain the dedicated
+keystore securely, outside source control; never put a private key or
+password in code, artifacts, issues or chat. With both secrets configured
+the workflow re-signs and verifies the APK with the same certificate.
+When neither is configured it warns and uses an ephemeral debug signature.
+An already-installed APK with a different certificate still requires
+export and uninstall once; export is not import/restore. Do not reuse
+production signing credentials for this validation branch.

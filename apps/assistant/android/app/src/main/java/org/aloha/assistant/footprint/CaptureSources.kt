@@ -7,8 +7,13 @@ internal data class Observation(
     val source: String, val provider: String, val coordinateSystem: String,
     val latitude: Double, val longitude: Double, val accuracyM: Float,
     val epochMs: Long, val elapsedNanos: Long, val mock: Boolean,
-    val altitudeM: Double?, val speedMps: Double?, val bearingDeg: Double?
+    val altitudeM: Double?, val speedMps: Double?, val bearingDeg: Double?,
+    val speedAccuracyMps: Double? = null, val bearingAccuracyDeg: Double? = null,
+    val verticalAccuracyM: Double? = null, val elapsedTimeUncertaintyNanos: Double? = null
 )
+internal data class StepObservation(val observedNanos:Long, val count:Long, val sensorName:String)
+internal data class GnssObservation(val kind:String, val observedNanos:Long,
+    val visible:Int?=null, val used:Int?=null, val meanCn0DbHz:Double?=null, val firstFixMs:Int?=null)
 internal interface PositionSource : AutoCloseable {
     val id: String
     fun available(): Set<SamplingPolicy.Request>

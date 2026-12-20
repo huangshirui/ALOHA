@@ -33,6 +33,14 @@ class FootprintService : Service() {
     private lateinit var policy: SamplingPolicy
     private lateinit var position: PositionSource
     private lateinit var motion: MotionSource
+    private lateinit var stepSource:AndroidStepSource
+    private lateinit var stepEvidence:StepEpisodeEvidence
+    private var stepCount=0L
+    private var stepStatus="disabled"
+    private var gnssCount=0L
+    private var retainedUnschedulable=0L
+    private val recentIds=LinkedHashMap<String,String>()
+    private val receiptKinds=LinkedHashMap<String,MutableSet<Boolean>>()
     private lateinit var spatial: BoundaryEvidence
     private lateinit var sessionId: String
     private lateinit var analysis: TraceAnalysis
@@ -124,19 +132,30 @@ class FootprintService : Service() {
                     spatial = SpatialEvidence(config.anchorRadiusM)
                     lastActiveEnd = started - 5_000
                     position = AndroidPositionSource(requireNotNull(getSystemService(LocationManager::class.java)),
-                        handler, config, ::receive, ::evaluate)
-                    motion = AndroidMotionSource(requireNotNull(getSystemService(SensorManager::class.java)), handler) {
+                        handler, config, ::receive, ::evaluate, ::receiveGnss)
+                    motion = AndroidMotionSource(requireNotNull(getSystemService(SensorManager::class.java)), handler) { observedNanos ->
                         if (collecting) {
                             motionSignals++
                             val now=SystemClock.elapsedRealtime()
                             policy.motionSignal(now)
-                            diagnostic("motion_signal") { if(config.algorithmVersion>=4) put("decisionState",decisionState(now)) }
+                            diagnostic("motion_signal") { if(config.algorithmVersion>=5) put("observedElapsedRealtimeNanos",observedNanos); if(config.algorithmVersion>=4) put("decisionState",decisionState(now)) }
                             if(config.algorithmVersion>=2) traceMotion.hint()
                             evaluate()
                         }
                     }
                     if (config.mode != ExperimentConfig.Mode.CONTINUOUS_GPS) position.startPassive()
                     if (config.useMotionSensor && config.mode == ExperimentConfig.Mode.ADAPTIVE) motion.arm()
+                    if(config.algorithmVersion>=5 && config.useStepCounter && config.mode==ExperimentConfig.Mode.ADAPTIVE) {
+                        stepEvidence=StepEpisodeEvidence(config)
+                        stepSource=AndroidStepSource(requireNotNull(getSystemService(SensorManager::class.java)),handler,config,::receiveStep)
+                        stepStatus=when {
+                            Build.VERSION.SDK_INT>=29 && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)!=PackageManager.PERMISSION_GRANTED -> "permission_denied"
+                            !stepSource.available -> "unavailable"
+                            stepSource.start() -> "registered"
+                            else -> "registration_failed"
+                        }
+                        diagnostic("step_sensor_availability") { put("status",stepStatus) }
+                    }
                     if (config.wakeCheckSeconds > 0 && config.mode == ExperimentConfig.Mode.ADAPTIVE) {
                         FootprintWakeReceiver.callback = { done ->
                             val posted = handler.post {
@@ -254,31 +273,74 @@ class FootprintService : Service() {
         } catch (_: Exception) { fail("provider_or_checkpoint_failed") }
     }
 
+    private fun receiveGnss(observation:GnssObservation) {
+        if(!collecting || active!=SamplingPolicy.Request.GPS) return
+        runCatching {
+            gnssCount++
+            diagnostic("gnss_observation") {
+                put("probeId",probes);put("source","android-gnss-status");put("statusKind",observation.kind)
+                put("observedElapsedRealtimeNanos",observation.observedNanos)
+                observation.visible?.let { put("visibleSatellites",it) }
+                observation.used?.let { put("usedSatellites",it) }
+                observation.meanCn0DbHz?.let { put("meanCn0DbHz",it) }
+                observation.firstFixMs?.let { put("firstFixMs",it) }
+            }
+        }.onFailure { fail("storage_failed") }
+    }
+    private fun receiveStep(observation:StepObservation) {
+        if(!collecting) return
+        runCatching {
+            stepCount++
+            diagnostic("step_counter") {
+                put("source","android-step-counter");put("sensorName",observation.sensorName)
+                put("observedElapsedRealtimeNanos",observation.observedNanos);put("cumulativeCount",observation.count)
+            }
+            val now=SystemClock.elapsedRealtime()
+            if(stepEvidence.accept(observation.count,observation.observedNanos/1_000_000,now)) {
+                if(policy.discoveryHint(now,"step_episode")) {
+                    diagnostic("discovery_hint") { put("reason","step_episode");put("decisionState",decisionState(now)) }
+                    evaluate()
+                }
+            }
+        }.onFailure { fail("storage_failed") }
+    }
+
     private fun receive(point: Observation, passive: Boolean) {
         if (!collecting) return
         val now = SystemClock.elapsedRealtime()
         val age = SystemClock.elapsedRealtimeNanos() - point.elapsedNanos
-        if (!FixQuality.accepts(point.latitude, point.longitude, point.accuracyM, age)) {
+        val v5=config.algorithmVersion>=5
+        val reason=if(v5) FixQuality.v5SchedulingReason(point,age) else null
+        if (if(v5) !FixQuality.validCoordinate(point.latitude,point.longitude)
+            else !FixQuality.accepts(point.latitude, point.longitude, point.accuracyM, age)) {
             rejected++
             runCatching { diagnostic("fix_rejected") { put("reason","invalid_or_stale");put("provider",point.provider);put("ageMs",age/1_000_000) } }
                 .onFailure { fail("storage_failed") }
             return
         }
-        val key = "${point.source}:${point.provider}:${point.elapsedNanos}"
+        val key = if(v5) "${point.source}:${point.provider}:${point.elapsedNanos}:${point.epochMs}:${point.latitude}:${point.longitude}:${point.accuracyM}"
+            else "${point.source}:${point.provider}:${point.elapsedNanos}"
         val duplicate = key in recent
-        if (duplicate && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
+        if (duplicate && !v5 && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
         try {
-            val id = UUID.randomUUID().toString()
+            val id = recentIds[key] ?: UUID.randomUUID().toString()
             val independent = passive && active == SamplingPolicy.Request.PASSIVE && now - lastActiveEnd >= 5_000
             val power=power(now)
             val candidate=TraceCandidate(id,point,now,age/1_000_000,independent,
                 probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third,
                 !passive && active!=SamplingPolicy.Request.PASSIVE)
-            if(duplicate) { attributeDirect(candidate,duplicate=true);evaluate();return }
+            if(duplicate) {
+                if(v5 && receiptKinds.getOrPut(key){mutableSetOf()}.add(passive)) diagnostic("fix_receipt") {
+                    put("fixId",id);put("passiveCallback",passive);put("activeProbeId",candidate.probeId ?: JSONObject.NULL)
+                }
+                if(reason==null && !passive && active!=SamplingPolicy.Request.PASSIVE) { attributeDirect(candidate,duplicate=true);evaluate() }
+                return
+            }
             recent.add(key)
-            if (recent.size > 512) recent.remove(recent.first())
+            if(v5) { recentIds[key]=id;receiptKinds[key]=mutableSetOf(passive) }
+            if (recent.size > 512) { val first=recent.first();recent.remove(first);recentIds.remove(first);receiptKinds.remove(first) }
             val raw = JSONObject().apply {
-                put("schemaVersion", 1)
+                put("schemaVersion", if(v5) 2 else 1)
                 put("kind", "fix")
                 put("id", id)
                 put("sessionId", sessionId)
@@ -294,7 +356,14 @@ class FootprintService : Service() {
                 put("coordinateSystem", point.coordinateSystem)
                 put("latitude", point.latitude)
                 put("longitude", point.longitude)
-                put("accuracyM", point.accuracyM.toDouble())
+                put("accuracyM", point.accuracyM.takeIf { it.isFinite() && it>=0 }?.toDouble() ?: JSONObject.NULL)
+                if(v5) {
+                    put("schedulingAdmission",reason ?: "eligible")
+                    point.speedAccuracyMps?.let { put("speedAccuracyMps",it) }
+                    point.bearingAccuracyDeg?.let { put("bearingAccuracyDeg",it) }
+                    point.verticalAccuracyM?.let { put("verticalAccuracyM",it) }
+                    point.elapsedTimeUncertaintyNanos?.let { put("elapsedTimeUncertaintyNanos",it) }
+                }
                 put("isMock", point.mock)
                 put("passiveCallback", passive)
                 if(config.algorithmVersion>=3) put("directActiveCallback",candidate.directActive)
@@ -305,15 +374,23 @@ class FootprintService : Service() {
             }
             if (!collecting) return
             store.append(id, raw.toString())
+            accepted++
+            maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
+            lastAccepted = now
+            if(reason!=null) {
+                retainedUnschedulable++
+                diagnostic("raw_not_scheduling") { put("fixId",id);put("reason",reason) }
+                return
+            }
+            if(v5 && policy.discoveryPosition(candidate)) diagnostic("discovery_hint") {
+                put("fixId",id);put("reason","motion_and_position_shift");put("decisionState",decisionState(now))
+            }
             attributeDirect(candidate,duplicate=false)
             if(config.algorithmVersion>=4 && analysis.compatiblePrecise(candidate) && policy.observeGps(candidate)) {
                 diagnostic("passive_gps_recovery") {
                     put("fixId",id);put("providerHistory",providerHistory())
                 }
             }
-            accepted++
-            maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
-            lastAccepted = now
             if (independent) passiveOnly++
             if (point.accuracyM <= 25) within25++
             if (point.accuracyM <= 100) within100++
@@ -426,6 +503,10 @@ class FootprintService : Service() {
         put("effectiveMotion",policy.effectiveMotion(now).name)
         put("motionRecheckUntilElapsedMs",policy.recheckDeadline())
         put("nextMotionRecheckElapsedMs",policy.nextRecheckAt())
+        if(config.algorithmVersion>=5) {
+            put("suspectedMovement",policy.suspectedMovement(now));put("discoveryUntilElapsedMs",policy.discoveryDeadline())
+            put("nextDiscoveryGpsElapsedMs",policy.nextDiscoveryAt())
+        }
         put("energy",lastPower?.let { if(it.third) "low_power" else if(it.second) "charging" else "normal" } ?: "unknown")
     }
 
@@ -474,6 +555,10 @@ class FootprintService : Service() {
                 put("within100m", within100)
                 put("probes", probes)
                 put("motionSignals", motionSignals)
+                if(config.algorithmVersion>=5) {
+                    put("stepObservations",stepCount);put("stepSensorStatus",stepStatus)
+                    put("gnssObservations",gnssCount);put("retainedUnschedulable",retainedUnschedulable)
+                }
                 put("wakeChecks", wakeChecks)
                 put("batteryStartPercent", startBattery)
                 put("batteryEndPercent", level)
@@ -516,6 +601,7 @@ class FootprintService : Service() {
             wakeIntent?.let { runCatching { getSystemService(AlarmManager::class.java)?.cancel(it); it.cancel() } }
             if (::position.isInitialized) runCatching { position.close() }
             if (::motion.isInitialized) runCatching { motion.close() }
+            if (::stepSource.isInitialized) runCatching { stepSource.close() }
             val now=SystemClock.elapsedRealtime()
             val duration=currentActiveMs(now)
             activeMs += duration

@@ -41,6 +41,50 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     private var verificationProbe = false
     private var hintUrgent = false
     private var fastUrgent = false
+    private var discoveryUntil = startedAt
+    private var nextDiscoveryGpsAt = startedAt
+    private var discoveryReason = ""
+    private var discoveryAnchor: TraceCandidate? = null
+    private var shiftedCandidate: TraceCandidate? = null
+
+    /** A bounded, provisional acquisition opportunity, not a user activity classification.
+     * A new episode or corroborated changed low-power position may request one GPS
+     * check. Repeated hints cannot extend it or reset provider backoff. */
+    fun discoveryHint(now: Long, reason: String): Boolean {
+        if(config.algorithmVersion<5 || effectiveMotion(now) in setOf(Motion.MOVING,Motion.FAST) ||
+            now<nextDiscoveryGpsAt || now<discoveryUntil) return false
+        discoveryUntil=now+config.discoveryWindowSeconds*1000L
+        discoveryReason=reason
+        return true
+    }
+    fun discoveryPosition(p: TraceCandidate): Boolean {
+        if(config.algorithmVersion<5 || p.point.mock || p.point.provider=="gps" ||
+            p.ageMs !in 0..config.freshSeconds*1000L || p.point.accuracyM !in 1f..100f) return false
+        if(effectiveMotion(p.receivedMs) in setOf(Motion.MOVING,Motion.FAST)) return false
+        val old=discoveryAnchor
+        if(old==null || old.point.coordinateSystem!=p.point.coordinateSystem) {
+            discoveryAnchor=p;shiftedCandidate=null;return false
+        }
+        if(p.observedMs<=old.observedMs) return false
+        val nearMotion=lastMotionHint?.let { p.receivedMs-it in 0..config.discoveryWindowSeconds*1000L }==true
+        val threshold=maxOf(config.discoveryDisplacementM.toDouble(),(old.point.accuracyM+p.point.accuracyM)/2.0)
+        if(!nearMotion || TraceGeometry.distance(old.point,p.point)<threshold) {
+            shiftedCandidate=null;return false
+        }
+        val prior=shiftedCandidate
+        if(prior!=null && p.observedMs-prior.observedMs in 1_000..config.discoveryWindowSeconds*1000L &&
+            TraceGeometry.distance(prior.point,p.point)<=maxOf(25.0,(prior.point.accuracyM+p.point.accuracyM).toDouble())) {
+            discoveryAnchor=p;shiftedCandidate=null
+            return discoveryHint(p.receivedMs,"motion_and_position_shift")
+        }
+        if(prior==null || p.observedMs-prior.observedMs>=1_000) shiftedCandidate=p
+        return false
+    }
+    fun discoveryDeadline()=discoveryUntil
+    fun nextDiscoveryAt()=nextDiscoveryGpsAt
+    fun suspectedMovement(now:Long)=config.algorithmVersion>=5 && now<discoveryUntil &&
+        effectiveMotion(now) in setOf(Motion.UNKNOWN, Motion.STATIONARY)
+
 
     // These are evidence categories, not claims of human activity or an indoor environment.
     fun activityEvidence(now:Long) = if(lastMotionHint?.let { now-it<=config.motionEvidenceSeconds*1000L }==true)
@@ -169,6 +213,10 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         }
         if(config.algorithmVersion>=4 && motion!=value && value in setOf(Motion.MOVING,Motion.FAST)) {
             recheckUntil=0;hintUrgent=false;hintCount=0
+        }
+        if(config.algorithmVersion>=5 && motion!=value) {
+            if(value in setOf(Motion.MOVING,Motion.FAST)) { discoveryUntil=0;discoveryAnchor=null;shiftedCandidate=null }
+            else if(motion in setOf(Motion.MOVING,Motion.FAST)) { discoveryAnchor=null;shiftedCandidate=null }
         }
         motion = value
     }
@@ -330,9 +378,16 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         val cadence=if(now<recheckUntil && motion in setOf(Motion.UNKNOWN,Motion.STATIONARY))
             (if(lowPower) config.lowPowerSeconds else minOf(config.movingSeconds,config.motionRecheckIntervalSeconds))*1000L
             else baseCadence
-        val highNeeded=v4 && !lowPower && (effective==Motion.FAST || boost)
+        val highNeeded=v4 && !lowPower && (effective==Motion.FAST || boost ||
+            (config.algorithmVersion>=5 && config.preferHighAccuracyMoving && effective==Motion.MOVING))
         val highFresh=lastHigh?.let { now-it<=cadence }==true
         val normalFresh=latest?.let { now-it<=cadence }?:false
+        val discoveryHighFresh=lastHigh?.let { now-it<=config.movingSeconds*1000L }==true
+        if(config.algorithmVersion>=5 && discoveryHighFresh && now<discoveryUntil) discoveryUntil=now
+        // Never bypass the GPS source's independent retry gate, or low battery.
+        val earlyGps=config.algorithmVersion>=5 && !lowPower && now<discoveryUntil &&
+            now>=nextDiscoveryGpsAt && effective in setOf(Motion.STATIONARY,Motion.UNKNOWN) &&
+            Request.GPS in available && now>=histories.getValue(Request.GPS).retryAt
         val fresh=if(highNeeded && Request.GPS in available && now>=histories.getValue(Request.GPS).retryAt)
             highFresh else normalFresh
         if(request!=Request.PASSIVE) {
@@ -395,7 +450,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
             hintUrgent=false;fastUrgent=false;urgent=false
         }
         if(v4 && lowPower && normalFresh && recheckProbes>0) hintUrgent=false
-        if((!urgent && !hintUrgent && !fastUrgent && fresh) || now-lastActiveEnd<5_000 || now<nextProbe) return request
+        if((!urgent && !hintUrgent && !fastUrgent && !earlyGps && fresh) || now-lastActiveEnd<5_000 || now<nextProbe) return request
         // Independent cooldowns survive success, passive evidence and motion hints from other sources.
         val eligible=available.filter { now>=histories.getValue(it).retryAt }
         if(eligible.isEmpty()) {
@@ -418,19 +473,24 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         val moving=effective==Motion.MOVING || effective==Motion.FAST
         val verification=!moving && !lowPower && now<recheckUntil && lowPowerCheckedSinceHint &&
             hintCount>=config.motionGpsVerificationSignals && now>=verifyAfter && Request.GPS in eligible
-        val order=if(moving || verification) listOf(Request.GPS)+lowPowerOrder else lowPowerOrder+Request.GPS
-        val candidate=if(verification) Request.GPS else order.firstOrNull { it in eligible && it !in attempted }
+        val order=if(moving || verification || earlyGps) listOf(Request.GPS)+lowPowerOrder else lowPowerOrder+Request.GPS
+        val candidate=if(verification || earlyGps) Request.GPS else order.firstOrNull { it in eligible && it !in attempted }
             ?: order.firstOrNull { it in eligible } ?: return request
         if(candidate in attempted) attempted.clear()
         attempted.add(candidate)
         histories.getValue(candidate).attempts++
         selectionReason=when {
             moving && candidate==Request.GPS -> "movement_gps"
+            earlyGps && candidate==Request.GPS -> "suspected_motion_"+discoveryReason
             verification && candidate==Request.GPS -> "repeated_motion_hint_verification"
             candidate==Request.GPS -> "low_power_sources_unavailable_or_unusable"
             moving -> "gps_unavailable_or_backoff"
             urgent || hintUrgent -> "motion_hint_low_power_recheck"
             else -> "low_power_first"
+        }
+        if(config.algorithmVersion>=5 && earlyGps && candidate==Request.GPS) {
+            nextDiscoveryGpsAt=now+config.discoveryGpsCooldownSeconds*1000L
+            discoveryUntil=now
         }
         verificationProbe=v4 && candidate==Request.GPS && !moving && now<recheckUntil
         if(candidate==Request.GPS && !moving && now<recheckUntil) {
@@ -440,8 +500,12 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         request=candidate;since=now;urgent=false;hintUrgent=false;fastUrgent=false
         currentLimitMs=if(v4 && candidate==Request.GPS && effective==Motion.FAST && !lowPower)
             config.fastGpsProbeSeconds*1000L else (if(candidate==Request.GPS) config.gpsProbeSeconds else config.networkProbeSeconds)*1000L
-        currentMinRunMs=if(v4 && candidate==Request.GPS && effective==Motion.FAST && !lowPower)
-            config.fastGpsMinRunSeconds*1000L else 5_000L
+        currentMinRunMs=when {
+            v4 && candidate==Request.GPS && effective==Motion.FAST && !lowPower -> config.fastGpsMinRunSeconds*1000L
+            config.algorithmVersion>=5 && candidate==Request.GPS && !lowPower && (moving || earlyGps) ->
+                minOf(config.movingGpsMinRunSeconds*1000L,requireNotNull(currentLimitMs))
+            else -> 5_000L
+        }
         directAccuracy=null;directProvider=null;directLatency=null;directObserved=null;directHighObserved=null;externalSupport=false
         return request
     }
