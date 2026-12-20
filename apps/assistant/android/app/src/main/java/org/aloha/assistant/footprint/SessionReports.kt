@@ -28,6 +28,9 @@ internal object SessionReports {
             writer.append(AtomicFile(it).readFully().toString(Charsets.UTF_8)).append('\n')
         }
     }
+    fun readAll(context:Context):List<String> = files(context).mapNotNull {
+        runCatching { AtomicFile(it).readFully().toString(Charsets.UTF_8) }.getOrNull()
+    }
     private fun files(context: Context) = directory(context).listFiles()
         ?.filter { it.isFile && it.name.endsWith(".json") }.orEmpty()
 }

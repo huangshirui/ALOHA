@@ -9,8 +9,8 @@ android {
         applicationId = "org.aloha.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0-dev"
+        versionCode = 7
+        versionName = "0.7.0-dev"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

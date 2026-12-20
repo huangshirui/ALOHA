@@ -44,6 +44,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     private var discoveryUntil = startedAt
     private var nextDiscoveryGpsAt = startedAt
     private var discoveryReason = ""
+    private var stepDiscoveryRetryAt = startedAt
     private var discoveryAnchor: TraceCandidate? = null
     private var shiftedCandidate: TraceCandidate? = null
 
@@ -52,7 +53,15 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
      * check. Repeated hints cannot extend it or reset provider backoff. */
     fun discoveryHint(now: Long, reason: String): Boolean {
         if(config.algorithmVersion<5 || effectiveMotion(now) in setOf(Motion.MOVING,Motion.FAST) ||
-            now<nextDiscoveryGpsAt || now<discoveryUntil) return false
+            now<nextDiscoveryGpsAt) return false
+        if(config.algorithmVersion>=6) {
+            if(reason=="step_episode" && now<stepDiscoveryRetryAt) return false
+            if(now<discoveryUntil && discoveryReason=="step_episode" && reason=="motion_and_position_shift") {
+                discoveryReason=reason
+                return true
+            }
+        }
+        if(now<discoveryUntil) return false
         discoveryUntil=now+config.discoveryWindowSeconds*1000L
         discoveryReason=reason
         return true
@@ -82,6 +91,16 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     }
     fun discoveryDeadline()=discoveryUntil
     fun nextDiscoveryAt()=nextDiscoveryGpsAt
+    fun nextStepDiscoveryAt()=stepDiscoveryRetryAt
+    private fun updateStepPenalty(now:Long, effective:Motion, h:ProviderHistory) {
+        if(config.algorithmVersion<6 || effective !in setOf(Motion.STATIONARY,Motion.UNKNOWN) ||
+            h.backoffStreak<config.stepGpsFailureThreshold) return
+        var seconds=config.discoveryGpsCooldownSeconds.toLong()
+        repeat(h.backoffStreak-config.stepGpsFailureThreshold+1) {
+            seconds=minOf(config.stepGpsMaxCooldownSeconds.toLong(),seconds*2)
+        }
+        stepDiscoveryRetryAt=maxOf(stepDiscoveryRetryAt,now+seconds*1000L)
+    }
     fun suspectedMovement(now:Long)=config.algorithmVersion>=5 && now<discoveryUntil &&
         effectiveMotion(now) in setOf(Motion.UNKNOWN, Motion.STATIONARY)
 
@@ -121,7 +140,9 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         if(passive==null || p.observedMs>passive.observedMs) priorPassiveGps=p
         if(!recovery) return false
         val h=histories.getValue(Request.GPS)
-        val changed=h.retryAt>p.receivedMs || h.backoffStreak>0 || verifyAfter>p.receivedMs
+        val changed=h.retryAt>p.receivedMs || h.backoffStreak>0 || verifyAfter>p.receivedMs ||
+            (config.algorithmVersion>=6 && stepDiscoveryRetryAt>p.receivedMs)
+        if(config.algorithmVersion>=6) stepDiscoveryRetryAt=p.receivedMs
         if(changed) {
             h.retryAt=minOf(h.retryAt,p.receivedMs);h.backoffStreak=0;h.passiveRecoveries++
             verifyAfter=minOf(verifyAfter,p.receivedMs)
@@ -387,6 +408,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         // Never bypass the GPS source's independent retry gate, or low battery.
         val earlyGps=config.algorithmVersion>=5 && !lowPower && now<discoveryUntil &&
             now>=nextDiscoveryGpsAt && effective in setOf(Motion.STATIONARY,Motion.UNKNOWN) &&
+            (config.algorithmVersion<6 || discoveryReason!="step_episode" || now>=stepDiscoveryRetryAt) &&
             Request.GPS in available && now>=histories.getValue(Request.GPS).retryAt
         val fresh=if(highNeeded && Request.GPS in available && now>=histories.getValue(Request.GPS).retryAt)
             highFresh else normalFresh
@@ -409,7 +431,10 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                             repeat(h.backoffStreak-1) { seconds=minOf(config.maxBackoffSeconds.toLong(),seconds*config.backoffMultiplier) }
                             if(effective==Motion.FAST) seconds=minOf(seconds,config.fastGpsBackoffSeconds.toLong())
                             h.retryAt=now+seconds*1000L
-                        } else { h.backoffStreak=0;h.retryAt=now }
+                        } else {
+                            h.backoffStreak=0;h.retryAt=now
+                            if(config.algorithmVersion>=6 && request==Request.GPS) stepDiscoveryRetryAt=now
+                        }
                         if(v4 && directHighObserved!=null) lastHigh=maxOf(lastHigh?:directHighObserved!!,directHighObserved!!)
                         h.accuracyM=directAccuracy;h.latencyMs=directLatency
                         provisionalAt=maxOf(provisionalAt?:directObserved!!,directObserved!!)
@@ -435,6 +460,8 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                         "no_usable_direct_fix"
                     }
                 }
+                if(request==Request.GPS && outcome in setOf("no_usable_direct_fix","usable_below_high_target"))
+                    updateStepPenalty(now,effective,h)
                 if(now<recheckUntil && request!=Request.GPS) lowPowerCheckedSinceHint=true
                 if(v4 && (verificationProbe || (now<recheckUntil && recheckProbes>=config.motionRecheckMaxProbes))) {
                     finishRecheck(now)

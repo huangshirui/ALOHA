@@ -51,7 +51,15 @@ class FootprintService : Service() {
     private var uncertain=0L
     private var selected=0L
     private var diagnosticCount=0L
-    private var lastPower: Triple<Int,Boolean,Boolean>?=null
+    private data class PowerSnapshot(val level:Int,val charging:Boolean,val low:Boolean,
+        val systemPowerSave:Boolean,val belowThreshold:Boolean)
+    private var lastPower: PowerSnapshot?=null
+    private lateinit var passiveGate:PassiveIntervalGate
+    private var passiveReceived=0L
+    private var passiveRateLimited=0L
+    private var passiveStored=0L
+    private var stepGpsSuppressed=0L
+    private var lastPassiveSummary=0L
     private var lastPowerCheck=0L
     private var lastMotion=SamplingPolicy.Motion.UNKNOWN
     private var activeIntervalMs=0L
@@ -125,10 +133,11 @@ class FootprintService : Service() {
                     startBattery = battery().first
                     sessionId = UUID.randomUUID().toString()
                     policy = SamplingPolicy(started, config)
+                    passiveGate=PassiveIntervalGate(config)
                     analysis=TraceAnalysis(config)
                     traceMotion=TraceMotion(config)
                     sampler=TraceSampler(config)
-                    diagnostic("session_start") { put("config",config.json());put("algorithmVersion",config.algorithmVersion) }
+                    diagnostic("session_start") { put("config",config.json());put("algorithmVersion",config.algorithmVersion);if(config.algorithmVersion>=6) put("processPid",android.os.Process.myPid()) }
                     spatial = SpatialEvidence(config.anchorRadiusM)
                     lastActiveEnd = started - 5_000
                     position = AndroidPositionSource(requireNotNull(getSystemService(LocationManager::class.java)),
@@ -300,6 +309,9 @@ class FootprintService : Service() {
                 if(policy.discoveryHint(now,"step_episode")) {
                     diagnostic("discovery_hint") { put("reason","step_episode");put("decisionState",decisionState(now)) }
                     evaluate()
+                } else if(config.algorithmVersion>=6 && now<policy.nextStepDiscoveryAt()) {
+                    stepGpsSuppressed++
+                    diagnostic("step_gps_suppressed") { put("decisionState",decisionState(now)) }
                 }
             }
         }.onFailure { fail("storage_failed") }
@@ -308,6 +320,7 @@ class FootprintService : Service() {
     private fun receive(point: Observation, passive: Boolean) {
         if (!collecting) return
         val now = SystemClock.elapsedRealtime()
+        if(passive) passiveReceived++
         val age = SystemClock.elapsedRealtimeNanos() - point.elapsedNanos
         val v5=config.algorithmVersion>=5
         val reason=if(v5) FixQuality.v5SchedulingReason(point,age) else null
@@ -323,11 +336,15 @@ class FootprintService : Service() {
         val duplicate = key in recent
         if (duplicate && !v5 && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
         try {
+            if(!duplicate && !passiveGate.allow(point,passive,now,reason==null)) {
+                passiveRateLimited++
+                return
+            }
             val id = recentIds[key] ?: UUID.randomUUID().toString()
             val independent = passive && active == SamplingPolicy.Request.PASSIVE && now - lastActiveEnd >= 5_000
             val power=power(now)
             val candidate=TraceCandidate(id,point,now,age/1_000_000,independent,
-                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.second,power.third,
+                probes.takeIf { active!=SamplingPolicy.Request.PASSIVE },power.charging,power.low,
                 !passive && active!=SamplingPolicy.Request.PASSIVE)
             if(duplicate) {
                 if(v5 && receiptKinds.getOrPut(key){mutableSetOf()}.add(passive)) diagnostic("fix_receipt") {
@@ -375,6 +392,7 @@ class FootprintService : Service() {
             if (!collecting) return
             store.append(id, raw.toString())
             accepted++
+            if(passive) passiveStored++
             maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
             lastAccepted = now
             if(reason!=null) {
@@ -430,14 +448,23 @@ class FootprintService : Service() {
         }
     }
 
-    private fun power(now:Long):Triple<Int,Boolean,Boolean> {
+    private fun power(now:Long):PowerSnapshot {
         val previous=lastPower
         if(previous!=null && now-lastPowerCheck<5_000) return previous
         val (level,charging)=battery()
-        val low=if(config.algorithmVersion==1) level in 0..20 || getSystemService(PowerManager::class.java)?.isPowerSaveMode==true
-            else level in 0..config.lowBatteryPercent || (config.respectPowerSave && getSystemService(PowerManager::class.java)?.isPowerSaveMode==true)
-        val current=Triple(level,charging,low)
-        if(current!=previous) diagnostic("power_state") { put("batteryPercent",level);put("charging",charging);put("lowPower",low) }
+        val systemSave=getSystemService(PowerManager::class.java)?.isPowerSaveMode==true
+        val threshold=level in 0..(if(config.algorithmVersion==1) 20 else config.lowBatteryPercent)
+        val low=threshold || ((config.algorithmVersion==1 || config.respectPowerSave) && systemSave)
+        val current=PowerSnapshot(level,charging,low,systemSave,threshold)
+        if(if(config.algorithmVersion>=6) current!=previous else
+            previous==null || previous.level!=level || previous.charging!=charging || previous.low!=low)
+            diagnostic("power_state") {
+                put("batteryPercent",level);put("charging",charging);put("lowPower",low)
+                if(config.algorithmVersion>=6) {
+                    put("systemPowerSave",systemSave);put("belowBatteryThreshold",threshold)
+                    put("respectPowerSave",config.respectPowerSave);put("lowBatteryThresholdPercent",config.lowBatteryPercent)
+                }
+            }
         lastPower=current;lastPowerCheck=now
         return current
     }
@@ -507,7 +534,14 @@ class FootprintService : Service() {
             put("suspectedMovement",policy.suspectedMovement(now));put("discoveryUntilElapsedMs",policy.discoveryDeadline())
             put("nextDiscoveryGpsElapsedMs",policy.nextDiscoveryAt())
         }
-        put("energy",lastPower?.let { if(it.third) "low_power" else if(it.second) "charging" else "normal" } ?: "unknown")
+        if(config.algorithmVersion>=6) {
+            put("nextStepGpsElapsedMs",policy.nextStepDiscoveryAt())
+            lastPower?.let {
+                put("batteryPercent",it.level);put("charging",it.charging);put("systemPowerSave",it.systemPowerSave)
+                put("belowBatteryThreshold",it.belowThreshold);put("lowPower",it.low)
+            }
+        }
+        put("energy",lastPower?.let { if(it.low) "low_power" else if(it.charging) "charging" else "normal" } ?: "unknown")
     }
 
     private fun publish(now: Long, level: Int, final: Boolean) {
@@ -523,8 +557,15 @@ class FootprintService : Service() {
             "Battery: $startBattery% → $level% / charging seen: $everCharging\n" +
             "Providers: $available / motion sensor: ${::motion.isInitialized && motion.armed}\n" +
             "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks\n" +
-            "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected"
+            "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected" +
+            (if(config.algorithmVersion>=6) "\nPassive received: $passiveReceived / stored: $passiveStored / limited: $passiveRateLimited / step GPS suppressed: $stepGpsSuppressed" else "")
         if (final || now - lastCheckpoint >= 30_000 || lastCheckpoint == 0L) {
+            if(config.algorithmVersion>=6 && (final || lastPassiveSummary!=passiveReceived)) {
+                diagnostic("passive_limit_summary") {
+                    put("received",passiveReceived);put("stored",passiveStored);put("rateLimited",passiveRateLimited)
+                }
+                lastPassiveSummary=passiveReceived
+            }
             val report = JSONObject().apply {
                 put("kind", "session")
                 put("sessionId", sessionId)
@@ -558,6 +599,12 @@ class FootprintService : Service() {
                 if(config.algorithmVersion>=5) {
                     put("stepObservations",stepCount);put("stepSensorStatus",stepStatus)
                     put("gnssObservations",gnssCount);put("retainedUnschedulable",retainedUnschedulable)
+                }
+                if(config.algorithmVersion>=6) {
+                    put("processPid",android.os.Process.myPid())
+                    put("passiveCallbacksReceived",passiveReceived);put("passiveStored",passiveStored)
+                    put("passiveRateLimited",passiveRateLimited);put("stepGpsSuppressed",stepGpsSuppressed)
+                    lastPower?.let { put("systemPowerSave",it.systemPowerSave);put("belowBatteryThreshold",it.belowThreshold);put("lowPower",it.low) }
                 }
                 put("wakeChecks", wakeChecks)
                 put("batteryStartPercent", startBattery)
@@ -617,7 +664,7 @@ class FootprintService : Service() {
                         sampler.finish()?.let(::recordSelection)
                     }
                     diagnostic("session_end") { put("state",state) }
-                    publish(now,battery().first,true)
+                    publish(now,if(config.algorithmVersion>=6) power(now).level else battery().first,true)
                 }
             }
                 .onFailure { state = "final_checkpoint_failed" }

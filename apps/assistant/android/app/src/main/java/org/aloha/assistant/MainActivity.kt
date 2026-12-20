@@ -21,6 +21,7 @@ import android.text.InputType
 import org.json.JSONObject
 import org.aloha.assistant.footprint.ExperimentConfig
 import org.aloha.assistant.footprint.SessionReports
+import org.aloha.assistant.footprint.ProcessExitReports
 import android.view.View
 import androidx.webkit.WebViewAssetLoader
 import org.aloha.assistant.footprint.FootprintService
@@ -37,6 +38,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // Snapshot recent OS exit records before the bounded system history can rotate.
+        val appContext=applicationContext
+        Thread { runCatching { ProcessExitReports.collect(appContext) } }.start()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setFitsSystemWindows(true)
@@ -142,17 +146,17 @@ class MainActivity : Activity() {
             toast("请先停止记录并等待完成 / Stop and wait first")
             return
         }
-        val presets = arrayOf("均衡（V5 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
+        val presets = arrayOf("均衡（V6 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
             "V1 Enhanced（原版）", "V1 Legacy（旧 API）", "持续 GPS / Continuous GPS",
-            "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "V3 均衡（对照） / Balanced", "V4 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
+            "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "V3 均衡（对照） / Balanced", "V4 均衡（对照） / Balanced", "V5 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
             "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON")
         AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
             .setItems(presets) { _, which ->
                 when(which) {
-                    11 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    12 -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
                     },83)
-                    12 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    13 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE);type="application/json"
                         putExtra(Intent.EXTRA_TITLE,"footprint-config.json")
                     },84)
@@ -168,6 +172,7 @@ class MainActivity : Activity() {
                             7 -> ExperimentConfig.v2()
                             8 -> ExperimentConfig.v3()
                             9 -> ExperimentConfig.v4()
+                            10 -> ExperimentConfig.v5()
                             else -> ExperimentConfig.load(this)
                         }
                         editConfig(selected)
@@ -264,6 +269,7 @@ class MainActivity : Activity() {
             val success = runCatching {
                 requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { writer ->
                     SessionReports.export(this, writer)
+                    ProcessExitReports.export(this, writer)
                     if (requestCode == 81) FootprintStore(this).use { it.exportJsonLines(writer) }
                 }
             }.isSuccess
@@ -291,7 +297,7 @@ class MainActivity : Activity() {
             return
         }
         val cfg = runCatching { ExperimentConfig.load(this) }.getOrNull()
-        if (Build.VERSION.SDK_INT >= 29 && cfg?.algorithmVersion == 5 && cfg.useStepCounter &&
+        if (Build.VERSION.SDK_INT >= 29 && cfg != null && cfg.algorithmVersion >= 5 && cfg.useStepCounter &&
             cfg.mode == ExperimentConfig.Mode.ADAPTIVE && !askedOptionalActivityPermission &&
             checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
             askedOptionalActivityPermission = true

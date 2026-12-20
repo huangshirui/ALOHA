@@ -8,13 +8,13 @@ import org.aloha.assistant.footprint.SamplingPolicy.Request
 class AdaptiveV5Test {
     private fun SamplingPolicy.at(t:Long,low:Boolean=false,gps:Boolean=true)=tick(t,false,low,gps,true,true)
     @Test fun defaultsAndLegacyControl() {
-        assertEquals(15,ExperimentConfig().movingSeconds)
-        assertEquals(5,ExperimentConfig().algorithmVersion)
+        assertEquals(15,ExperimentConfig.v5().movingSeconds)
+        assertEquals(5,ExperimentConfig.v5().algorithmVersion)
         assertEquals(30,ExperimentConfig.v4().movingSeconds)
         assertEquals(4,ExperimentConfig.v4().algorithmVersion)
     }
     @Test fun suspectedMovementGetsOneBoundedGpsOpportunity() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v5())
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(0,true,false)
         assertTrue(p.discoveryHint(10_000,"step_episode"))
         assertFalse(p.discoveryHint(11_000,"step_episode"))
@@ -27,11 +27,11 @@ class AdaptiveV5Test {
         assertEquals(Motion.STATIONARY,p.motion)
     }
     @Test fun lowPowerAndProviderBackoffAreNotBypassed() {
-        val low=SamplingPolicy(0,ExperimentConfig())
+        val low=SamplingPolicy(0,ExperimentConfig.v5())
         low.setMotion(Motion.STATIONARY);low.supportedFixV3(0,true,false)
         assertTrue(low.discoveryHint(10_000,"step_episode"))
         assertEquals(Request.PASSIVE,low.at(10_000,low=true))
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v5())
         p.setMotion(Motion.MOVING)
         assertEquals(Request.GPS,p.at(0));assertEquals(Request.PASSIVE,p.at(30_000))
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(30_000,true,false)
@@ -39,7 +39,7 @@ class AdaptiveV5Test {
         assertNotEquals(Request.GPS,p.at(35_000))
     }
     @Test fun ordinaryMovementMaintainsUsefulGpsWindow() {
-        val p=SamplingPolicy(0,ExperimentConfig())
+        val p=SamplingPolicy(0,ExperimentConfig.v5())
         p.setMotion(Motion.MOVING)
         assertEquals(Request.GPS,p.at(0))
         assertTrue(p.directFix(1_000,1_000,"gps",10f))
@@ -47,7 +47,7 @@ class AdaptiveV5Test {
         assertEquals(Request.PASSIVE,p.at(15_000))
     }
     @Test fun stepCountBaselineBatchAndResetDoNotInventMovement() {
-        val e=StepEpisodeEvidence(ExperimentConfig())
+        val e=StepEpisodeEvidence(ExperimentConfig.v5())
         assertFalse(e.accept(100,1000,1000))
         assertFalse(e.accept(102,2000,3000))
         assertTrue(e.accept(105,4000,5000))

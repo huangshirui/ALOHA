@@ -23,7 +23,7 @@ internal data class ExperimentConfig(
     val anchorRadiusM: Int = 60,
     val stableSeconds: Int = 120,
     val fastSpeedMps: Int = 8,
-    val algorithmVersion: Int = 5,
+    val algorithmVersion: Int = 6,
     val useGps: Boolean = true,
     val useNetwork: Boolean = true,
     val highAccuracyM: Int = 25,
@@ -75,13 +75,16 @@ internal data class ExperimentConfig(
     val discoveryGpsCooldownSeconds: Int = 180,
     val discoveryDisplacementM: Int = 25,
     val useGnssStatus: Boolean = true,
-    val gnssStatusIntervalSeconds: Int = 10
+    val gnssStatusIntervalSeconds: Int = 10,
+    val enforcePassiveInterval: Boolean = true,
+    val stepGpsFailureThreshold: Int = 2,
+    val stepGpsMaxCooldownSeconds: Int = 900
 ) {
     enum class Mode { ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY }
     init {
         require(mode != Mode.PASSIVE_ONLY || usePassive)
         require(mode != Mode.CONTINUOUS_GPS || useGps)
-        require(algorithmVersion in 1..5)
+        require(algorithmVersion in 1..6)
         require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
         require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
         require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
@@ -111,6 +114,8 @@ internal data class ExperimentConfig(
         require(stepEpisodeIdleSeconds in 20..300 && stepEpisodeMinSteps in 1..30)
         require(discoveryWindowSeconds in 15..180 && discoveryGpsCooldownSeconds in 60..900)
         require(discoveryDisplacementM in 10..100 && gnssStatusIntervalSeconds in 2..60)
+        require(stepGpsFailureThreshold in 1..10 && stepGpsMaxCooldownSeconds in 60..3600)
+        if(algorithmVersion>=6) require(stepGpsMaxCooldownSeconds>=discoveryGpsCooldownSeconds)
         require(motionRecheckIntervalSeconds in 5..60 && motionRecheckIntervalSeconds <= motionRecheckSeconds)
         require(motionGpsVerificationSignals in 2..10)
         require(motionGpsVerificationMinSpacingSeconds in 5..60 && motionGpsVerificationMinSpacingSeconds < motionRecheckSeconds)
@@ -121,7 +126,8 @@ internal data class ExperimentConfig(
         }
     }
     fun label(): String = when (this) {
-        ExperimentConfig() -> "V5 均衡 / Balanced"
+        ExperimentConfig() -> "V6 均衡 / Balanced"
+        v5() -> "V5 均衡 / Balanced"
         v4() -> "V4 均衡 / Balanced"
         v3() -> "V3 均衡 / Balanced"
         v2() -> "V2 均衡 / Balanced"
@@ -205,8 +211,12 @@ internal data class ExperimentConfig(
         put("discoveryDisplacementM", discoveryDisplacementM)
         put("useGnssStatus", useGnssStatus)
         put("gnssStatusIntervalSeconds", gnssStatusIntervalSeconds)
+        put("enforcePassiveInterval", enforcePassiveInterval)
+        put("stepGpsFailureThreshold", stepGpsFailureThreshold)
+        put("stepGpsMaxCooldownSeconds", stepGpsMaxCooldownSeconds)
     }
     companion object {
+        fun v5() = ExperimentConfig(algorithmVersion = 5)
         fun v4() = ExperimentConfig(algorithmVersion = 4, movingSeconds = 30)
         fun v3() = v4().copy(algorithmVersion = 3)
         fun v2() = v4().copy(algorithmVersion = 2)
@@ -222,10 +232,11 @@ internal data class ExperimentConfig(
         fun parse(obj: JSONObject): ExperimentConfig {
             val defaults = when {
                 obj.length() > 0 && !obj.has("algorithmVersion") -> v1()
-                obj.optInt("algorithmVersion",5) == 1 -> v1()
-                obj.optInt("algorithmVersion",5) == 2 -> v2()
-                obj.optInt("algorithmVersion",5) == 3 -> v3()
-                obj.optInt("algorithmVersion",5) == 4 -> v4()
+                obj.optInt("algorithmVersion",6) == 1 -> v1()
+                obj.optInt("algorithmVersion",6) == 2 -> v2()
+                obj.optInt("algorithmVersion",6) == 3 -> v3()
+                obj.optInt("algorithmVersion",6) == 4 -> v4()
+                obj.optInt("algorithmVersion",6) == 5 -> v5()
                 else -> ExperimentConfig()
             }
             val keys = defaults.json().keys().asSequence().toSet()
@@ -312,7 +323,10 @@ internal data class ExperimentConfig(
                 discoveryGpsCooldownSeconds = obj.optInt("discoveryGpsCooldownSeconds", defaults.discoveryGpsCooldownSeconds),
                 discoveryDisplacementM = obj.optInt("discoveryDisplacementM", defaults.discoveryDisplacementM),
                 useGnssStatus = obj.optBoolean("useGnssStatus", defaults.useGnssStatus),
-                gnssStatusIntervalSeconds = obj.optInt("gnssStatusIntervalSeconds", defaults.gnssStatusIntervalSeconds)
+                gnssStatusIntervalSeconds = obj.optInt("gnssStatusIntervalSeconds", defaults.gnssStatusIntervalSeconds),
+                enforcePassiveInterval = obj.optBoolean("enforcePassiveInterval", defaults.enforcePassiveInterval),
+                stepGpsFailureThreshold = obj.optInt("stepGpsFailureThreshold", defaults.stepGpsFailureThreshold),
+                stepGpsMaxCooldownSeconds = obj.optInt("stepGpsMaxCooldownSeconds", defaults.stepGpsMaxCooldownSeconds)
             )
         }
         fun load(context: Context): ExperimentConfig = parse(JSONObject(

@@ -326,3 +326,42 @@ When neither is configured it warns and uses an ephemeral debug signature.
 An already-installed APK with a different certificate still requires
 export and uninstall once; export is not import/restore. Do not reuse
 production signing credentials for this validation branch.
+
+## V6 (0.7.0-dev) L0 acquisition / 原始采集优化
+
+V6 Balanced is the fresh-install default. Explicitly select V6 Balanced after
+upgrading; V5 Balanced and previous algorithm presets remain available.
+No L1 route correction, automatic background recovery, external provider SDK
+or changes to production are included.
+
+| New or affected configuration | V6 default | Meaning |
+| --- | --- | --- |
+| enforcePassiveInterval | true | App-side admission of unique eligible passive callbacks, before raw storage |
+| passiveIntervalSeconds | 5 | Minimum elapsed receipt spacing per source/provider/coordinate system; 0 disables application throttling |
+| stepGpsFailureThreshold | 2 | Consecutive GPS backoff streak before adding step-only discovery cooldown |
+| stepGpsMaxCooldownSeconds | 900 | Maximum extra step-only cooldown; must be no less than discoveryGpsCooldownSeconds |
+
+The default step-only wait after unsuccessful GPS probes grows to 360 s,
+720 s, then 900 s (from the existing 180 s discovery cooldown). Credible
+corroborated position shifts can bypass this extra gate, but not the shared
+discovery cooldown, independent GPS retry gate, or low-power restrictions.
+Confirmed movement/fast motion and normal low-power fallback are not limited
+by the step-only gate. Direct usable GPS success or two independent compatible
+high-quality passive GPS fixes clear the additional gate, without rewriting
+past active attempt statistics.
+
+The passive gate does not affect direct active callbacks or duplicate-receipt
+attribution. Structurally valid but unschedulable raw records are retained as
+before; no stored coordinates are altered. Reports contain received, stored
+and rate-limited passive counts (duplicates/rejections explain other gaps),
+with cumulative summary events at checkpoints. For an unrestricted passive
+comparison, set enforcePassiveInterval=false and passiveIntervalSeconds=0.
+No new periodic wakeup or per-throttled-callback disk write is added.
+
+Power diagnostics distinguish battery threshold, Android power-save mode and
+effective algorithm low-power mode. Reports and full JSONL exports also
+include OS process exit records when Android API 30+ provides them, captured
+on next app open/export. PID/time association is a candidate, not proof of
+causality; missing records or an unsupported query cannot establish a kill
+reason. History is bounded by OS availability and local app storage persists
+only until data clear/uninstall. Recording remains user-initiated.
