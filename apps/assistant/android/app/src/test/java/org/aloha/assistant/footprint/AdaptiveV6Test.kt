@@ -12,7 +12,7 @@ class AdaptiveV6Test {
     private fun SamplingPolicy.at(t:Long,low:Boolean=false)=tick(t,false,low,true,true,true)
 
     @Test fun independentPassiveClocksAndDirectReceipts() {
-        val g=PassiveIntervalGate(ExperimentConfig())
+        val g=PassiveIntervalGate(ExperimentConfig.v6())
         assertTrue(g.allow(point(0),true,0,true))
         assertFalse(g.allow(point(1000),true,1000,true))
         assertTrue(g.allow(point(1000,"network"),true,1000,true))
@@ -26,15 +26,15 @@ class AdaptiveV6Test {
     }
 
     @Test fun intervalCanBeDisabledAndV5IsUnchanged() {
-        for(c in listOf(ExperimentConfig().copy(enforcePassiveInterval=false),
-            ExperimentConfig().copy(passiveIntervalSeconds=0),ExperimentConfig.v5())) {
+        for(c in listOf(ExperimentConfig.v6().copy(enforcePassiveInterval=false),
+            ExperimentConfig.v6().copy(passiveIntervalSeconds=0),ExperimentConfig.v5())) {
             val g=PassiveIntervalGate(c)
             assertTrue(g.allow(point(0),true,0,true))
             assertTrue(g.allow(point(1),true,1,true))
         }
     }
 
-    private fun failedTwice(c:ExperimentConfig=ExperimentConfig()):SamplingPolicy {
+    private fun failedTwice(c:ExperimentConfig=ExperimentConfig.v6()):SamplingPolicy {
         val p=SamplingPolicy(0,c)
         p.setMotion(Motion.STATIONARY);p.supportedFixV3(0,true,false)
         assertTrue(p.discoveryHint(10_000,"step_episode"))

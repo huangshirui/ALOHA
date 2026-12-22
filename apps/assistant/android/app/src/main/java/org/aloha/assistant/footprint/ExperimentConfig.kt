@@ -23,7 +23,7 @@ internal data class ExperimentConfig(
     val anchorRadiusM: Int = 60,
     val stableSeconds: Int = 120,
     val fastSpeedMps: Int = 8,
-    val algorithmVersion: Int = 6,
+    val algorithmVersion: Int = 7,
     val useGps: Boolean = true,
     val useNetwork: Boolean = true,
     val highAccuracyM: Int = 25,
@@ -78,13 +78,33 @@ internal data class ExperimentConfig(
     val gnssStatusIntervalSeconds: Int = 10,
     val enforcePassiveInterval: Boolean = true,
     val stepGpsFailureThreshold: Int = 2,
-    val stepGpsMaxCooldownSeconds: Int = 900
+    val stepGpsMaxCooldownSeconds: Int = 900,
+    // V7 targets, not activity-specific request cadences.
+    val routeSpacingM: Int = 50,
+    val routeMaxSeconds: Int = 30,
+    val stopBoundarySeconds: Int = 120,
+    val stopConfirmSeconds: Int = 300,
+    val v7StationaryCheckSeconds: Int = 150,
+    val v7MaxUncertaintyM: Int = 75,
+    val v7GlobalBackoffSeconds: Int = 60,
+    val v7GlobalMaxBackoffSeconds: Int = 900,
+    val v7PassiveGraceSeconds: Int = 10,
+    val v7GpsBudgetSecondsPerHour: Int = 300,
+    val v7ChargingGpsBudgetSecondsPerHour: Int = 900,
+    val v7RuntimeGapSeconds: Int = 300
 ) {
     enum class Mode { ADAPTIVE, CONTINUOUS_GPS, PASSIVE_ONLY }
     init {
+        require(routeSpacingM in 10..300 && routeMaxSeconds in 10..120)
+        require(stopBoundarySeconds in 30..300 && stopConfirmSeconds in 60..900)
+        require(v7StationaryCheckSeconds in 60..900 && v7MaxUncertaintyM in 25..300)
+        require(v7GlobalBackoffSeconds in 15..300 && v7GlobalMaxBackoffSeconds in v7GlobalBackoffSeconds..3600)
+        require(v7PassiveGraceSeconds in 0..30)
+        require(v7GpsBudgetSecondsPerHour in 60..3600 && v7ChargingGpsBudgetSecondsPerHour in v7GpsBudgetSecondsPerHour..3600)
+        require(v7RuntimeGapSeconds in 120..1800)
         require(mode != Mode.PASSIVE_ONLY || usePassive)
         require(mode != Mode.CONTINUOUS_GPS || useGps)
-        require(algorithmVersion in 1..6)
+        require(algorithmVersion in 1..7)
         require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
         require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
         require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
@@ -126,7 +146,8 @@ internal data class ExperimentConfig(
         }
     }
     fun label(): String = when (this) {
-        ExperimentConfig() -> "V6 均衡 / Balanced"
+        ExperimentConfig() -> "V7 信息需求 / Information demand"
+        v6() -> "V6 均衡 / Balanced"
         v5() -> "V5 均衡 / Balanced"
         v4() -> "V4 均衡 / Balanced"
         v3() -> "V3 均衡 / Balanced"
@@ -214,8 +235,21 @@ internal data class ExperimentConfig(
         put("enforcePassiveInterval", enforcePassiveInterval)
         put("stepGpsFailureThreshold", stepGpsFailureThreshold)
         put("stepGpsMaxCooldownSeconds", stepGpsMaxCooldownSeconds)
+        put("routeSpacingM", routeSpacingM)
+        put("routeMaxSeconds", routeMaxSeconds)
+        put("stopBoundarySeconds", stopBoundarySeconds)
+        put("stopConfirmSeconds", stopConfirmSeconds)
+        put("v7StationaryCheckSeconds", v7StationaryCheckSeconds)
+        put("v7MaxUncertaintyM", v7MaxUncertaintyM)
+        put("v7GlobalBackoffSeconds", v7GlobalBackoffSeconds)
+        put("v7GlobalMaxBackoffSeconds", v7GlobalMaxBackoffSeconds)
+        put("v7PassiveGraceSeconds", v7PassiveGraceSeconds)
+        put("v7GpsBudgetSecondsPerHour", v7GpsBudgetSecondsPerHour)
+        put("v7ChargingGpsBudgetSecondsPerHour", v7ChargingGpsBudgetSecondsPerHour)
+        put("v7RuntimeGapSeconds", v7RuntimeGapSeconds)
     }
     companion object {
+        fun v6() = ExperimentConfig(algorithmVersion = 6)
         fun v5() = ExperimentConfig(algorithmVersion = 5)
         fun v4() = ExperimentConfig(algorithmVersion = 4, movingSeconds = 30)
         fun v3() = v4().copy(algorithmVersion = 3)
@@ -223,8 +257,8 @@ internal data class ExperimentConfig(
         fun v1() = ExperimentConfig(algorithmVersion = 1, movingSeconds = 20, anchorRadiusM = 35)
         fun legacy() = v1().copy(useModernRequests = false, preferFused = false,
             wakeCheckSeconds = 0, fastSeconds = 20)
-        fun precise() = ExperimentConfig(minSampleSeconds = 3, sampleDistanceM = 15, movingSeconds = 10, intervalSeconds = 3)
-        fun economy() = ExperimentConfig(minSampleSeconds = 10, sampleDistanceM = 50, movingSeconds = 60)
+        fun precise() = ExperimentConfig(routeSpacingM = 25, routeMaxSeconds = 20, v7MaxUncertaintyM = 40, v7GpsBudgetSecondsPerHour = 600, intervalSeconds = 3)
+        fun economy() = ExperimentConfig(routeSpacingM = 100, routeMaxSeconds = 60, v7MaxUncertaintyM = 120, v7GpsBudgetSecondsPerHour = 180, v7StationaryCheckSeconds = 600)
 
         fun continuous() = ExperimentConfig(mode = Mode.CONTINUOUS_GPS, usePassive = false,
             useMotionSensor = false, preferFused = false, intervalSeconds = 5, wakeCheckSeconds = 0)
@@ -232,11 +266,12 @@ internal data class ExperimentConfig(
         fun parse(obj: JSONObject): ExperimentConfig {
             val defaults = when {
                 obj.length() > 0 && !obj.has("algorithmVersion") -> v1()
-                obj.optInt("algorithmVersion",6) == 1 -> v1()
-                obj.optInt("algorithmVersion",6) == 2 -> v2()
-                obj.optInt("algorithmVersion",6) == 3 -> v3()
-                obj.optInt("algorithmVersion",6) == 4 -> v4()
-                obj.optInt("algorithmVersion",6) == 5 -> v5()
+                obj.optInt("algorithmVersion",7) == 1 -> v1()
+                obj.optInt("algorithmVersion",7) == 2 -> v2()
+                obj.optInt("algorithmVersion",7) == 3 -> v3()
+                obj.optInt("algorithmVersion",7) == 4 -> v4()
+                obj.optInt("algorithmVersion",7) == 5 -> v5()
+                obj.optInt("algorithmVersion",7) == 6 -> v6()
                 else -> ExperimentConfig()
             }
             val keys = defaults.json().keys().asSequence().toSet()
@@ -326,7 +361,19 @@ internal data class ExperimentConfig(
                 gnssStatusIntervalSeconds = obj.optInt("gnssStatusIntervalSeconds", defaults.gnssStatusIntervalSeconds),
                 enforcePassiveInterval = obj.optBoolean("enforcePassiveInterval", defaults.enforcePassiveInterval),
                 stepGpsFailureThreshold = obj.optInt("stepGpsFailureThreshold", defaults.stepGpsFailureThreshold),
-                stepGpsMaxCooldownSeconds = obj.optInt("stepGpsMaxCooldownSeconds", defaults.stepGpsMaxCooldownSeconds)
+                stepGpsMaxCooldownSeconds = obj.optInt("stepGpsMaxCooldownSeconds", defaults.stepGpsMaxCooldownSeconds),
+                routeSpacingM = obj.optInt("routeSpacingM", defaults.routeSpacingM),
+                routeMaxSeconds = obj.optInt("routeMaxSeconds", defaults.routeMaxSeconds),
+                stopBoundarySeconds = obj.optInt("stopBoundarySeconds", defaults.stopBoundarySeconds),
+                stopConfirmSeconds = obj.optInt("stopConfirmSeconds", defaults.stopConfirmSeconds),
+                v7StationaryCheckSeconds = obj.optInt("v7StationaryCheckSeconds", defaults.v7StationaryCheckSeconds),
+                v7MaxUncertaintyM = obj.optInt("v7MaxUncertaintyM", defaults.v7MaxUncertaintyM),
+                v7GlobalBackoffSeconds = obj.optInt("v7GlobalBackoffSeconds", defaults.v7GlobalBackoffSeconds),
+                v7GlobalMaxBackoffSeconds = obj.optInt("v7GlobalMaxBackoffSeconds", defaults.v7GlobalMaxBackoffSeconds),
+                v7PassiveGraceSeconds = obj.optInt("v7PassiveGraceSeconds", defaults.v7PassiveGraceSeconds),
+                v7GpsBudgetSecondsPerHour = obj.optInt("v7GpsBudgetSecondsPerHour", defaults.v7GpsBudgetSecondsPerHour),
+                v7ChargingGpsBudgetSecondsPerHour = obj.optInt("v7ChargingGpsBudgetSecondsPerHour", defaults.v7ChargingGpsBudgetSecondsPerHour),
+                v7RuntimeGapSeconds = obj.optInt("v7RuntimeGapSeconds", defaults.v7RuntimeGapSeconds)
             )
         }
         fun load(context: Context): ExperimentConfig = parse(JSONObject(

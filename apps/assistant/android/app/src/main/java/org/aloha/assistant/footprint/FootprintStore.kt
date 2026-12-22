@@ -69,13 +69,16 @@ internal class FootprintStore(context: Context) :
         exportTable(writer,"fixes")
         exportTable(writer,"diagnostics")
     }
-    private fun exportTable(writer:Writer,table:String) {
+    fun forEachFix(consumer:(String)->Unit)=readTable("fixes",consumer)
+    fun forEachDiagnostic(consumer:(String)->Unit)=readTable("diagnostics",consumer)
+    private fun exportTable(writer:Writer,table:String) = readTable(table) { writer.append(it).append('\n') }
+    private fun readTable(table:String,consumer:(String)->Unit) {
         readableDatabase.rawQuery("SELECT id, nonce, payload FROM $table ORDER BY rowid", null).use { rows ->
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             while (rows.moveToNext()) {
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, rows.getBlob(1)))
                 cipher.updateAAD(rows.getString(0).toByteArray(Charsets.UTF_8))
-                writer.append(String(cipher.doFinal(rows.getBlob(2)), Charsets.UTF_8)).append('\n')
+                consumer(String(cipher.doFinal(rows.getBlob(2)), Charsets.UTF_8))
             }
         }
     }

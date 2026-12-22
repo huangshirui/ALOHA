@@ -365,3 +365,40 @@ on next app open/export. PID/time association is a candidate, not proof of
 causality; missing records or an unsupported query cannot establish a kill
 reason. History is bounded by OS availability and local app storage persists
 only until data clear/uninstall. Recording remains user-initiated.
+
+## V7 (0.8.0-dev) information-demand validation / L1 V1
+
+Select **V7 信息需求** explicitly after upgrade; V6 Balanced is still a
+comparison preset and existing saved configurations are not silently changed.
+The same app identity, encrypted database, explicit recording and export
+boundary remain. No production deployment or external location SDK.
+
+V7 separates causal acquisition evidence, source cost/quality priors, global
+and per-source cooldowns, and immutable L0 admission. Eligible callbacks feed
+acquisition even if not admitted to L0. Request costs are proxies, not mAh.
+The GPS hourly request budget is soft: critical demands may exceed it.
+Runtime diagnostics record delayed execution, receiver/deadline and power
+state; no unconditional wake lock, kill/reboot restart or guarantee of OS
+delivery. V6 and earlier acquisition behavior remains selectable.
+
+V7 public experimental targets (seconds/meters):
+
+- routeSpacingM=50, routeMaxSeconds=30: distance and maximum route observation interval.
+- stopBoundarySeconds=120, stopConfirmSeconds=300, v7StationaryCheckSeconds=150.
+- v7MaxUncertaintyM=75, v7PassiveGraceSeconds=10.
+- v7GlobalBackoffSeconds=60, v7GlobalMaxBackoffSeconds=900.
+- v7GpsBudgetSecondsPerHour=300, v7ChargingGpsBudgetSecondsPerHour=900.
+- v7RuntimeGapSeconds=300. OS alarm delivery remains best effort.
+
+After stopping, export all L0 as before, or independently export **L1 V1 JSON**
+and **L1 V1 HTML**. The latter is an offline coordinate plot and timeline;
+no external map calls, road snapping or POI lookup. L1 V1 reconstructs each
+session independently; stops use bounded spatial clusters and observed
+boundaries, moves resample observed polylines with explicit interpolated flags
+and source fix IDs, and gaps are explicit dashed connectors (no interpolation
+across them). Environment and transport labels are conservative candidates,
+not confirmed facts. Unknown/place null is intentional. Raw data remains
+unchanged. The local derivation is for validation, not a server/cloud contract.
+Synthetic unit tests cover passive supply, global backoff, admission, stop,
+movement, turn preservation, and gap boundaries. Real-device efficacy and
+battery use remain unverified until tested.

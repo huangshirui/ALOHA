@@ -55,6 +55,14 @@ class FootprintService : Service() {
         val systemPowerSave:Boolean,val belowThreshold:Boolean)
     private var lastPower: PowerSnapshot?=null
     private lateinit var passiveGate:PassiveIntervalGate
+    private lateinit var v7Admission:V7Admission
+    private var v7NotStored=0L
+    private var v7PendingEnd:Pair<TraceCandidate,String>?=null
+    private var v7LastEval=0L
+    private var v7LastUptime=0L
+    @Volatile private var v7WakeDue=0L
+    private var systemStateKey=""
+
     private var passiveReceived=0L
     private var passiveRateLimited=0L
     private var passiveStored=0L
@@ -134,6 +142,7 @@ class FootprintService : Service() {
                     sessionId = UUID.randomUUID().toString()
                     policy = SamplingPolicy(started, config)
                     passiveGate=PassiveIntervalGate(config)
+                    v7Admission=V7Admission(config)
                     analysis=TraceAnalysis(config)
                     traceMotion=TraceMotion(config)
                     sampler=TraceSampler(config)
@@ -167,13 +176,22 @@ class FootprintService : Service() {
                     }
                     if (config.wakeCheckSeconds > 0 && config.mode == ExperimentConfig.Mode.ADAPTIVE) {
                         FootprintWakeReceiver.callback = { done ->
+                            val received=SystemClock.elapsedRealtime()
+                            val scheduled=v7WakeDue
+                            // Rearm before posting work so a delayed handler cannot break the alarm chain.
+                            if(config.algorithmVersion>=7) runCatching { scheduleWake() }
                             val posted = handler.post {
                                 try {
                                     if (collecting) {
                                         wakeChecks++
-                                        diagnostic("wake_check")
+                                        diagnostic("wake_check") {
+                                            if(config.algorithmVersion>=7) {
+                                                put("scheduledElapsedMs",scheduled);put("receiverElapsedMs",received)
+                                                put("algorithmElapsedMs",SystemClock.elapsedRealtime())
+                                            }
+                                        }
                                         evaluate()
-                                        scheduleWake()
+                                        if(config.algorithmVersion<7) scheduleWake()
                                     }
                                 } catch (_: Exception) { fail("wake_check_failed") } finally { done() }
                             }
@@ -193,9 +211,9 @@ class FootprintService : Service() {
     private fun scheduleWake() {
         if (!collecting) return
         wakeIntent?.let {
+            v7WakeDue=SystemClock.elapsedRealtime() + config.wakeCheckSeconds * 1000L
             getSystemService(AlarmManager::class.java)?.setAndAllowWhileIdle(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + config.wakeCheckSeconds * 1000L, it)
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,v7WakeDue,it)
         }
     }
     private fun battery(): Pair<Int, Boolean> {
@@ -218,12 +236,31 @@ class FootprintService : Service() {
                 return
             }
             val now = SystemClock.elapsedRealtime()
+            if(config.algorithmVersion>=7) {
+                val uptime=SystemClock.uptimeMillis()
+                val elapsed=now-v7LastEval
+                if(v7LastEval>0 && elapsed>config.v7RuntimeGapSeconds*1000L) diagnostic("runtime_gap") {
+                    put("fromElapsedMs",v7LastEval);put("toElapsedMs",now)
+                    put("fromEpochMs",System.currentTimeMillis()-elapsed);put("toEpochMs",System.currentTimeMillis())
+                    put("estimatedSleepMs",(elapsed-(uptime-v7LastUptime)).coerceAtLeast(0))
+                }
+                v7LastEval=now;v7LastUptime=uptime
+                val pm=getSystemService(PowerManager::class.java)
+                val interactive=pm?.isInteractive==true
+                val idle=pm?.isDeviceIdleMode==true
+                val exempt=pm?.isIgnoringBatteryOptimizations(packageName)==true
+                val key="$interactive/$idle/$exempt"
+                if(key!=systemStateKey) {
+                    systemStateKey=key
+                    diagnostic("runtime_power") { put("interactive",interactive);put("deviceIdle",idle);put("batteryOptimizationExempt",exempt) }
+                }
+            }
             val (level, charging, low) = power(now)
             everCharging = everCharging || charging
             if(config.algorithmVersion>=2) {
                 analysis.evaluate(now).forEach { handleDecision(it,now) }
                 traceMotion.expire(now)
-                policy.setMotion(traceMotion.state)
+                if(config.algorithmVersion<7 || policy.v7==null) policy.setMotion(traceMotion.state)
             }
             if(policy.motion!=lastMotion) {
                 diagnostic("motion_state") { put("from",lastMotion.name);put("to",policy.motion.name) }
@@ -243,6 +280,7 @@ class FootprintService : Service() {
                     activeMs += duration
                     diagnostic("probe_end") {
                         put("probeId",probes);put("request",active.name);put("estimatedRequestMs",duration)
+                        if(config.algorithmVersion>=7) put("wallRequestMs",now-activeSince)
                         put("failedAttempts",policy.failureCount);put("nextProbeElapsedMs",policy.nextProbeAt)
                         if(config.algorithmVersion>=3) {
                             put("result",policy.lastResult?.outcome)
@@ -258,7 +296,7 @@ class FootprintService : Service() {
                 active = SamplingPolicy.Request.PASSIVE
                 if (desired != SamplingPolicy.Request.PASSIVE && collecting) {
                     val duration = policy.durationMs(desired)
-                    val interval = if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE &&
+                    val interval = if(config.algorithmVersion>=7 && config.mode==ExperimentConfig.Mode.ADAPTIVE) config.intervalSeconds else if (charging && config.mode == ExperimentConfig.Mode.ADAPTIVE &&
                         (if(config.algorithmVersion>=4) policy.chargingBoost(now,charging,low)
                         else config.algorithmVersion==1 || (config.boostCharging && !low && policy.motion!=SamplingPolicy.Motion.STATIONARY)))
                         minOf(if(config.algorithmVersion>=4) config.chargingIntervalSeconds else 2, config.intervalSeconds)
@@ -336,7 +374,7 @@ class FootprintService : Service() {
         val duplicate = key in recent
         if (duplicate && !v5 && (config.algorithmVersion<3 || passive || active==SamplingPolicy.Request.PASSIVE)) return
         try {
-            if(!duplicate && !passiveGate.allow(point,passive,now,reason==null)) {
+            if(policy.v7==null && !duplicate && !passiveGate.allow(point,passive,now,reason==null)) {
                 passiveRateLimited++
                 return
             }
@@ -353,9 +391,12 @@ class FootprintService : Service() {
                 if(reason==null && !passive && active!=SamplingPolicy.Request.PASSIVE) { attributeDirect(candidate,duplicate=true);evaluate() }
                 return
             }
-            recent.add(key)
-            if(v5) { recentIds[key]=id;receiptKinds[key]=mutableSetOf(passive) }
-            if (recent.size > 512) { val first=recent.first();recent.remove(first);recentIds.remove(first);receiptKinds.remove(first) }
+            var v7Keep=true
+            if(policy.v7!=null && reason==null && !point.mock) {
+                if(point.accuracyM>config.accuracyM || analysis.compatiblePrecise(candidate))
+                    policy.observeV7(candidate)
+                v7Keep=v7Admission.allow(candidate,policy.v7!!.evidence.motion(now))
+            }
             val raw = JSONObject().apply {
                 put("schemaVersion", if(v5) 2 else 1)
                 put("kind", "fix")
@@ -376,6 +417,7 @@ class FootprintService : Service() {
                 put("accuracyM", point.accuracyM.takeIf { it.isFinite() && it>=0 }?.toDouble() ?: JSONObject.NULL)
                 if(v5) {
                     put("schedulingAdmission",reason ?: "eligible")
+                    if(policy.v7!=null) put("v7AdmissionReason",v7Admission.reason)
                     point.speedAccuracyMps?.let { put("speedAccuracyMps",it) }
                     point.bearingAccuracyDeg?.let { put("bearingAccuracyDeg",it) }
                     point.verticalAccuracyM?.let { put("verticalAccuracyM",it) }
@@ -390,6 +432,23 @@ class FootprintService : Service() {
                 point.bearingDeg?.let { put("bearingDeg", it) }
             }
             if (!collecting) return
+            if(!v7Keep) {
+                v7NotStored++
+                if(passive) passiveRateLimited++
+                if(point.accuracyM<=config.v7MaxUncertaintyM && candidate.ageMs in 0..config.freshSeconds*1000L &&
+                    (v7PendingEnd?.first?.observedMs?:Long.MIN_VALUE)<candidate.observedMs) {
+                    raw.put("v7AdmissionReason","session_end")
+                    v7PendingEnd=candidate to raw.toString()
+                }
+                if(candidate.directActive && (point.accuracyM>config.accuracyM || analysis.compatiblePrecise(candidate)))
+                    policy.directFix(candidate.observedMs,candidate.receivedMs,point.provider,point.accuracyM)
+                evaluate()
+                return
+            }
+            if(v7PendingEnd?.first?.let { it.observedMs<=candidate.observedMs }==true) v7PendingEnd=null
+            recent.add(key)
+            if(v5) { recentIds[key]=id;receiptKinds[key]=mutableSetOf(passive) }
+            if (recent.size > 512) { val first=recent.first();recent.remove(first);recentIds.remove(first);receiptKinds.remove(first) }
             store.append(id, raw.toString())
             accepted++
             if(passive) passiveStored++
@@ -427,7 +486,7 @@ class FootprintService : Service() {
                         policy.qualityEvidence(candidate.observedMs,point.accuracyM,true)
                     }
                     else policy.supportedFix(now,candidate.probeId!=null,independent,false)
-                    diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
+                    if(config.algorithmVersion<7) diagnostic("provisional_support") { put("fixId",id);put("probeId",candidate.probeId ?: JSONObject.NULL) }
                 }
                 analysis.offer(candidate).forEach { handleDecision(it,now) }
             }
@@ -439,7 +498,7 @@ class FootprintService : Service() {
         if(config.algorithmVersion<3 || config.mode!=ExperimentConfig.Mode.ADAPTIVE ||
             !candidate.directActive) return
         val point=candidate.point
-        val usable=analysis.compatiblePrecise(candidate) &&
+        val usable=(analysis.compatiblePrecise(candidate) || (policy.v7!=null && point.accuracyM>config.accuracyM && !point.mock)) &&
             policy.directFix(candidate.observedMs,candidate.receivedMs,point.provider,point.accuracyM)
         diagnostic("direct_callback") {
             put("probeId",probes);put("request",active.name);put("provider",point.provider)
@@ -541,6 +600,13 @@ class FootprintService : Service() {
                 put("belowBatteryThreshold",it.belowThreshold);put("lowPower",it.low)
             }
         }
+        policy.v7?.let { v ->
+            val demand=v.evidence.demand(now)
+            put("v7Demand",demand.reason);put("v7Needed",demand.needed);put("v7TargetAccuracyM",demand.accuracyM)
+            put("v7UncertaintyM",demand.uncertaintyM.takeIf { it.isFinite() } ?: JSONObject.NULL)
+            put("v7GlobalRetryElapsedMs",v.globalUntil);put("v7GpsRequestMsLastHour",v.gpsUsed(now))
+            put("v7SpeedMps",v.evidence.speed(now))
+        }
         put("energy",lastPower?.let { if(it.low) "low_power" else if(it.charging) "charging" else "normal" } ?: "unknown")
     }
 
@@ -559,6 +625,7 @@ class FootprintService : Service() {
             "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks\n" +
             "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected" +
             (if(config.algorithmVersion>=6) "\nPassive received: $passiveReceived / stored: $passiveStored / limited: $passiveRateLimited / step GPS suppressed: $stepGpsSuppressed" else "")
+        if(config.algorithmVersion>=7) diagnostics += "\nV7 skipped redundant observations: $v7NotStored"
         if (final || now - lastCheckpoint >= 30_000 || lastCheckpoint == 0L) {
             if(config.algorithmVersion>=6 && (final || lastPassiveSummary!=passiveReceived)) {
                 diagnostic("passive_limit_summary") {
@@ -607,6 +674,7 @@ class FootprintService : Service() {
                     lastPower?.let { put("systemPowerSave",it.systemPowerSave);put("belowBatteryThreshold",it.belowThreshold);put("lowPower",it.low) }
                 }
                 put("wakeChecks", wakeChecks)
+                if(config.algorithmVersion>=7) put("v7NotStored",v7NotStored)
                 put("batteryStartPercent", startBattery)
                 put("batteryEndPercent", level)
                 put("chargingSeen", everCharging)
@@ -660,6 +728,17 @@ class FootprintService : Service() {
                     }
                     active=SamplingPolicy.Request.PASSIVE
                     if(config.algorithmVersion>=2 && ::analysis.isInitialized) {
+                        v7PendingEnd?.let { (p,json) ->
+                            store.append(p.id,json);accepted++;v7NotStored=(v7NotStored-1).coerceAtLeast(0)
+                            if(!p.directActive) { passiveStored++;passiveRateLimited=(passiveRateLimited-1).coerceAtLeast(0) }
+                            maxGapMs=maxOf(maxGapMs,p.receivedMs-(lastAccepted?:started));lastAccepted=p.receivedMs
+                            if(p.point.accuracyM<=25) within25++
+                            if(p.point.accuracyM<=100) within100++
+                            if(p.point.accuracyM<=config.accuracyM) good++
+                            if(p.independent) passiveOnly++
+                            analysis.offer(p).forEach { handleDecision(it,now) }
+                        }
+                        v7PendingEnd=null
                         analysis.evaluate(now,force=true).forEach { handleDecision(it,now) }
                         sampler.finish()?.let(::recordSelection)
                     }

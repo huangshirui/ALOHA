@@ -26,6 +26,7 @@ import android.view.View
 import androidx.webkit.WebViewAssetLoader
 import org.aloha.assistant.footprint.FootprintService
 import org.aloha.assistant.footprint.FootprintStore
+import org.aloha.assistant.footprint.L1Export
 import java.io.ByteArrayInputStream
 
 class MainActivity : Activity() {
@@ -109,6 +110,14 @@ class MainActivity : Activity() {
                 setOnClickListener { export(true) }
             })
             addView(Button(this@MainActivity).apply {
+                text = "导出 L1 V1（HTML 轨迹）"
+                setOnClickListener { exportL1(true) }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "导出 L1 V1（JSON 数据）"
+                setOnClickListener { exportL1(false) }
+            })
+            addView(Button(this@MainActivity).apply {
                 text = "刷新状态 / Refresh"
                 setOnClickListener { refresh() }
             })
@@ -146,10 +155,10 @@ class MainActivity : Activity() {
             toast("请先停止记录并等待完成 / Stop and wait first")
             return
         }
-        val presets = arrayOf("均衡（V6 默认） / Balanced", "高精度 / Precise", "省电 / Economy",
+        val presets = arrayOf("V7 信息需求（默认） / Information demand", "高精度 / Precise", "省电 / Economy",
             "V1 Enhanced（原版）", "V1 Legacy（旧 API）", "持续 GPS / Continuous GPS",
             "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "V3 均衡（对照） / Balanced", "V4 均衡（对照） / Balanced", "V5 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
-            "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON")
+            "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON", "V6 均衡（对照） / Balanced")
         AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
             .setItems(presets) { _, which ->
                 when(which) {
@@ -173,6 +182,7 @@ class MainActivity : Activity() {
                             8 -> ExperimentConfig.v3()
                             9 -> ExperimentConfig.v4()
                             10 -> ExperimentConfig.v5()
+                            14 -> ExperimentConfig.v6()
                             else -> ExperimentConfig.load(this)
                         }
                         editConfig(selected)
@@ -228,11 +238,24 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun exportL1(html:Boolean) {
+        if(FootprintService.busy || exporting) { toast("请先停止记录并等待完成 / Stop and wait first");return }
+        AlertDialog.Builder(this).setTitle("L1 V1 本地生成 / Derive trace")
+            .setMessage("基于本机所有历史 L0 生成推断停留、移动、中断；不修改原始数据。导出含敏感位置，请保存到私密目录。")
+            .setNegativeButton("取消 / Cancel",null).setPositiveButton("保存 / Save") { _,_ ->
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type=if(html)"text/html" else "application/json"
+                    putExtra(Intent.EXTRA_TITLE,if(html)"aloha-trace-l1-v1.html" else "aloha-trace-l1-v1.json")
+                },if(html)85 else 86)
+            }.show()
+    }
+
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
-        if (requestCode !in 81..84 || resultCode != RESULT_OK) return
+        if (requestCode !in 81..86 || resultCode != RESULT_OK) return
         if (FootprintService.busy || exporting) { toast("正在采集 / Busy"); return }
         if(requestCode==83 || requestCode==84) {
             exporting=true
@@ -268,9 +291,15 @@ class MainActivity : Activity() {
         Thread {
             val success = runCatching {
                 requireNotNull(contentResolver.openOutputStream(uri, "wt")).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    SessionReports.export(this, writer)
-                    ProcessExitReports.export(this, writer)
-                    if (requestCode == 81) FootprintStore(this).use { it.exportJsonLines(writer) }
+                    when(requestCode) {
+                        85 -> L1Export.writeHtml(this,writer)
+                        86 -> L1Export.writeJson(this,writer)
+                        else -> {
+                            SessionReports.export(this, writer)
+                            ProcessExitReports.export(this, writer)
+                            if (requestCode == 81) FootprintStore(this).use { it.exportJsonLines(writer) }
+                        }
+                    }
                 }
             }.isSuccess
             runOnUiThread {

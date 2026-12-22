@@ -25,7 +25,10 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
                            val accuracyM: Float?, val latencyMs: Long?)
     private val histories = Request.entries.filter { it != Request.PASSIVE }
         .associateWith { ProviderHistory(retryAt=startedAt) }
-    fun history() = histories.mapValues { it.value.copy() }
+    val v7 = if(config.algorithmVersion>=7 && config.mode==ExperimentConfig.Mode.ADAPTIVE) V7Policy(startedAt,config) else null
+    fun history() = (v7?.history ?: histories).mapValues { it.value.copy() }
+    fun observeV7(p:TraceCandidate) { v7?.observe(p) }
+
     private val attempted = mutableSetOf<Request>()
     private var recheckUntil = startedAt
     private var nextMotionRecheckAt = startedAt
@@ -52,6 +55,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
      * A new episode or corroborated changed low-power position may request one GPS
      * check. Repeated hints cannot extend it or reset provider backoff. */
     fun discoveryHint(now: Long, reason: String): Boolean {
+        v7?.let { return it.hint(now) }
         if(config.algorithmVersion<5 || effectiveMotion(now) in setOf(Motion.MOVING,Motion.FAST) ||
             now<nextDiscoveryGpsAt) return false
         if(config.algorithmVersion>=6) {
@@ -67,6 +71,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         return true
     }
     fun discoveryPosition(p: TraceCandidate): Boolean {
+        if(v7!=null) return false
         if(config.algorithmVersion<5 || p.point.mock || p.point.provider=="gps" ||
             p.ageMs !in 0..config.freshSeconds*1000L || p.point.accuracyM !in 1f..100f) return false
         if(effectiveMotion(p.receivedMs) in setOf(Motion.MOVING,Motion.FAST)) return false
@@ -109,7 +114,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     fun activityEvidence(now:Long) = if(lastMotionHint?.let { now-it<=config.motionEvidenceSeconds*1000L }==true)
         "recent_motion_hint" else "unknown"
     fun spatialEvidence() = if(motion==Motion.STATIONARY) "bounded_location" else motion.name.lowercase()
-    fun effectiveMotion(now:Long) = if(config.algorithmVersion>=4 && now<fastUntil) Motion.FAST else motion
+    fun effectiveMotion(now:Long) = v7?.evidence?.motion(now) ?: if(config.algorithmVersion>=4 && now<fastUntil) Motion.FAST else motion
     fun chargingBoost(now:Long,charging:Boolean,lowPower:Boolean) = charging && !lowPower && config.boostCharging &&
         effectiveMotion(now) in setOf(Motion.MOVING, Motion.FAST)
     fun recheckDeadline() = recheckUntil
@@ -117,6 +122,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
 
     /** Independent passive GPS evidence can remove an operational cooldown, not rewrite active history. */
     fun observeGps(p:TraceCandidate):Boolean {
+        if(v7!=null) return false
         if(config.algorithmVersion<4 || p.point.provider!="gps" || p.point.mock ||
             p.point.accuracyM>config.highAccuracyM || p.ageMs !in 0..config.freshSeconds*1000L) return false
         fun pair(a:TraceCandidate?) = a!=null && p.observedMs-a.observedMs in 1_000..config.gpsConsistencyWindowSeconds*1000L &&
@@ -180,8 +186,8 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         private set
     var selectionReason = ""
         private set
-    val failureCount get() = if(config.algorithmVersion>=3) histories.values.sumOf { it.failures } else failures
-    val nextProbeAt get() = nextProbe
+    val failureCount get() = v7?.history?.values?.sumOf { it.failures } ?: if(config.algorithmVersion>=3) histories.values.sumOf { it.failures } else failures
+    val nextProbeAt get() = v7?.nextProbe ?: nextProbe
 
     private var probeHadGoodFix = false
     private val failedProviders = mutableSetOf<Request>()
@@ -190,6 +196,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     private var urgent = false
 
     fun durationMs(request: Request): Long? = if (config.mode == ExperimentConfig.Mode.CONTINUOUS_GPS) null
+        else if(v7!=null && request==this.request) v7.limitMs
         else if(config.algorithmVersion>=4 && request==this.request && currentLimitMs!=null) currentLimitMs
         else (if (request == Request.GPS) config.gpsProbeSeconds else config.networkProbeSeconds) * 1000L
 
@@ -246,6 +253,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
      * delivery must not hide the active-listener result. Result denotes usable
      * provider output, not a final trajectory assessment or physical GNSS use. */
     fun directFix(observedAt: Long, receivedAt: Long, provider: String, accuracyM: Float): Boolean {
+        v7?.let { return it.directFix(observedAt,receivedAt,provider,accuracyM) }
         if(config.algorithmVersion<3 || request==Request.PASSIVE || observedAt<since ||
             receivedAt<since || !accuracyM.isFinite() || accuracyM<=0 || accuracyM>config.accuracyM) return false
         // Native fused may report a constituent location provider; the listener is authoritative
@@ -295,6 +303,7 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
     }
 
     fun motionSignal(now: Long) {
+        v7?.let { lastMotionHint=now;it.hint(now);return }
         if(config.algorithmVersion>=4) {
             lastMotionHint=now
             if(effectiveMotion(now) in setOf(Motion.MOVING,Motion.FAST)) return
@@ -341,6 +350,12 @@ internal class SamplingPolicy(startedAt: Long, private val config: ExperimentCon
         val available = setOfNotNull(
             Request.GPS.takeIf { gps && config.useGps }, Request.NETWORK.takeIf { network && config.useNetwork },
             Request.FUSED.takeIf { fused && config.preferFused })
+        v7?.let {
+            request=it.tick(now,charging,lowPower,available)
+            motion=it.evidence.motion(now)
+            lastResult=it.lastResult;selectionReason=it.reason
+            return request
+        }
         if(config.algorithmVersion>=3) return tickV3(now,charging,lowPower,available)
         val latest = if(config.algorithmVersion==2) listOfNotNull(lastGood,provisionalAt).maxOrNull() else lastGood
         val fresh = latest?.let { now - it <= freshness(charging, lowPower) } ?: false
