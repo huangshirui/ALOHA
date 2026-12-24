@@ -28,6 +28,7 @@ jobs:
           if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
           fi
+      - run: node --test apps/trace/test/*.test.mjs
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm exec -w @aloha/assistant -- vite build --config vite.android.config.ts --mode android
       - run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain

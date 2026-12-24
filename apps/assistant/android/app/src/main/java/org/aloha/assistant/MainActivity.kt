@@ -155,10 +155,10 @@ class MainActivity : Activity() {
             toast("请先停止记录并等待完成 / Stop and wait first")
             return
         }
-        val presets = arrayOf("V7 信息需求（默认） / Information demand", "高精度 / Precise", "省电 / Economy",
+        val presets = arrayOf("V8 路线质量（默认） / Route quality", "高精度 / Precise", "省电 / Economy",
             "V1 Enhanced（原版）", "V1 Legacy（旧 API）", "持续 GPS / Continuous GPS",
             "纯被动 / Passive only", "V2 均衡（对照） / Balanced", "V3 均衡（对照） / Balanced", "V4 均衡（对照） / Balanced", "V5 均衡（对照） / Balanced", "编辑当前参数 / Edit current",
-            "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON", "V6 均衡（对照） / Balanced")
+            "导入配置 JSON / Import JSON", "导出当前配置 JSON / Export JSON", "V6 均衡（对照） / Balanced", "V7 信息需求（对照） / Information demand")
         AlertDialog.Builder(this).setTitle("选择实验预设 / Preset")
             .setItems(presets) { _, which ->
                 when(which) {
@@ -171,7 +171,7 @@ class MainActivity : Activity() {
                     },84)
                     else -> runCatching {
                         val selected = when (which) {
-                            0 -> ExperimentConfig()
+                            0 -> ExperimentConfig.v8()
                             1 -> ExperimentConfig.precise()
                             2 -> ExperimentConfig.economy()
                             3 -> ExperimentConfig.v1()
@@ -183,6 +183,7 @@ class MainActivity : Activity() {
                             9 -> ExperimentConfig.v4()
                             10 -> ExperimentConfig.v5()
                             14 -> ExperimentConfig.v6()
+                            15 -> ExperimentConfig()
                             else -> ExperimentConfig.load(this)
                         }
                         editConfig(selected)
@@ -309,6 +310,7 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private var askedOptionalBluetoothPermission=false
     private fun requestStart() {
         if (FootprintService.busy || exporting) { toast("正在采集或导出 / Busy"); return }
         val missing = mutableListOf<String>()
@@ -332,6 +334,13 @@ class MainActivity : Activity() {
             askedOptionalActivityPermission = true
             requestPermissions(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION), 8)
             status.text = "活动识别可选，授权或拒绝后再次点击开始 / Activity permission optional; tap Start again"
+            return
+        }
+        if(Build.VERSION.SDK_INT>=31 && cfg?.algorithmVersion==8 && !askedOptionalBluetoothPermission &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED) {
+            askedOptionalBluetoothPermission=true
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT),9)
+            status.text="蓝牙事件授权可选 / Bluetooth permission optional; tap Start again"
             return
         }
         try {

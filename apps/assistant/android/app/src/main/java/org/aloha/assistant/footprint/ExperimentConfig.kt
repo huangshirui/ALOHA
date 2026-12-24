@@ -104,7 +104,7 @@ internal data class ExperimentConfig(
         require(v7RuntimeGapSeconds in 120..1800)
         require(mode != Mode.PASSIVE_ONLY || usePassive)
         require(mode != Mode.CONTINUOUS_GPS || useGps)
-        require(algorithmVersion in 1..7)
+        require(algorithmVersion in 1..8)
         require(highAccuracyM in 5..accuracyM && coarseAccuracyM in accuracyM..5000)
         require(freshSeconds in 1..60 && confirmationSeconds in 10..120)
         require(maxLandSpeedMps in 30..400 && gapSeconds in 60..900 && confirmationSeconds < gapSeconds)
@@ -146,6 +146,7 @@ internal data class ExperimentConfig(
         }
     }
     fun label(): String = when (this) {
+        v8() -> "V8 路线质量 / Route quality"
         ExperimentConfig() -> "V7 信息需求 / Information demand"
         v6() -> "V6 均衡 / Balanced"
         v5() -> "V5 均衡 / Balanced"
@@ -249,6 +250,7 @@ internal data class ExperimentConfig(
         put("v7RuntimeGapSeconds", v7RuntimeGapSeconds)
     }
     companion object {
+        fun v8() = ExperimentConfig(algorithmVersion = 8, intervalSeconds = 2, routeSpacingM = 50, v7GpsBudgetSecondsPerHour = 450)
         fun v6() = ExperimentConfig(algorithmVersion = 6)
         fun v5() = ExperimentConfig(algorithmVersion = 5)
         fun v4() = ExperimentConfig(algorithmVersion = 4, movingSeconds = 30)
@@ -265,6 +267,7 @@ internal data class ExperimentConfig(
         fun passive() = ExperimentConfig(mode = Mode.PASSIVE_ONLY, useMotionSensor = false, wakeCheckSeconds = 0)
         fun parse(obj: JSONObject): ExperimentConfig {
             val defaults = when {
+                obj.length()==0 -> v8()
                 obj.length() > 0 && !obj.has("algorithmVersion") -> v1()
                 obj.optInt("algorithmVersion",7) == 1 -> v1()
                 obj.optInt("algorithmVersion",7) == 2 -> v2()
@@ -272,6 +275,7 @@ internal data class ExperimentConfig(
                 obj.optInt("algorithmVersion",7) == 4 -> v4()
                 obj.optInt("algorithmVersion",7) == 5 -> v5()
                 obj.optInt("algorithmVersion",7) == 6 -> v6()
+                obj.optInt("algorithmVersion",7) == 8 -> v8()
                 else -> ExperimentConfig()
             }
             val keys = defaults.json().keys().asSequence().toSet()

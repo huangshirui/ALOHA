@@ -15,14 +15,48 @@ import java.io.Writer
 
 /** App-private, encrypted L0 observations. No cache eviction or cloud writes. */
 internal class FootprintStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE fixes (id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, payload BLOB NOT NULL)")
         createDiagnostics(db)
+        createDelivery(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion==1 && newVersion==2) { "No destructive migration" }
-        createDiagnostics(db)
+        check(oldVersion in 1..2 && newVersion==3) { "No destructive migration" }
+        if(oldVersion==1) createDiagnostics(db)
+        createDelivery(db)
+    }
+
+    private fun createDelivery(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE delivery (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id))")
+    }
+    data class Pending(val id:String,val payload:String)
+    /** Pending records remain durable across restarts, scoped to the authenticated destination. */
+    fun pending(scope:String,limit:Int=100):List<Pending> {
+        require(scope.isNotBlank() && limit in 1..500)
+        val result=mutableListOf<Pending>()
+        for(table in listOf("fixes","diagnostics")) {
+            if(result.size>=limit) break
+            readableDatabase.rawQuery("SELECT r.id,r.nonce,r.payload FROM $table r WHERE NOT EXISTS (SELECT 1 FROM delivery d WHERE d.scope=? AND d.id=r.id) ORDER BY r.rowid LIMIT ?",arrayOf(scope,(limit-result.size).toString())).use { rows ->
+                val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+                while(rows.moveToNext()) {
+                    val id=rows.getString(0)
+                    cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,rows.getBlob(1)))
+                    cipher.updateAAD(id.toByteArray(Charsets.UTF_8))
+                    result.add(Pending(id,String(cipher.doFinal(rows.getBlob(2)),Charsets.UTF_8)))
+                }
+            }
+        }
+        return result
+    }
+    fun acknowledge(scope:String,submitted:Set<String>,ack:Set<String>) {
+        require(scope.isNotBlank() && ack.all { it in submitted })
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            ack.forEach { id -> db.insertWithOnConflict("delivery",null,ContentValues().apply { put("scope",scope);put("id",id) },SQLiteDatabase.CONFLICT_IGNORE) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     private fun createDiagnostics(db: SQLiteDatabase) {

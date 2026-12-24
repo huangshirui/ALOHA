@@ -48,6 +48,7 @@ internal class V7Evidence(private val c: ExperimentConfig) {
         if(q.mock || p.ageMs !in 0..c.freshSeconds*1000L || q.accuracyM !in 1f..maxOf(c.v7MaxUncertaintyM*2,c.accuracyM).toFloat()) return false
         val old=last
         if(old!=null && (p.observedMs<=old.observedMs || !TraceGeometry.feasible(old,p,c))) return false
+        if(c.algorithmVersion>=8 && old!=null && old.point.accuracyM<=c.highAccuracyM && q.accuracyM>c.highAccuracyM && p.observedMs-old.observedMs <= c.routeMaxSeconds*1000L && state in setOf(Motion.MOVING,Motion.FAST)) return false
         val gap=old==null || p.observedMs-old.observedMs>c.gapSeconds*1000L || old.point.coordinateSystem!=q.coordinateSystem
         if(gap) {
             anchor=p; stableSince=p.observedMs; stableCount=1; state=Motion.UNKNOWN;speed=0.0
@@ -81,7 +82,7 @@ internal class V7Evidence(private val c: ExperimentConfig) {
             previousPassive=p; passiveAt=p.receivedMs
         }
         // A new spatial observation satisfies a motion discovery hint only if it is newer.
-        if(hintAt?.let { p.observedMs>=it }==true && q.accuracyM<=c.v7MaxUncertaintyM) hintAt=null
+        if(hintAt?.let { p.observedMs>=it }==true && q.accuracyM<=(if(c.algorithmVersion>=8)c.highAccuracyM else c.v7MaxUncertaintyM)) hintAt=null
         return true
     }
     data class Demand(val needed:Boolean,val reason:String,val accuracyM:Int,val nextMs:Long,val uncertaintyM:Double)
@@ -90,19 +91,19 @@ internal class V7Evidence(private val c: ExperimentConfig) {
         val age=(now-p.observedMs).coerceAtLeast(0)
         val m=motion(now)
         val movement=m==Motion.MOVING || m==Motion.FAST
-        val hint=hintAt?.let { it>p.observedMs && now-it<=c.stopBoundarySeconds*1000L }==true
+        val hint=hintAt?.let { (it>p.observedMs || c.algorithmVersion>=8) && now-it in 0..c.stopBoundarySeconds*1000L }==true
         val v=speed(now)
-        val spacing=max(c.routeSpacingM.toDouble(),min(200.0,v*8))
+        val spacing=if(c.algorithmVersion>=8)c.routeSpacingM.toDouble() else max(c.routeSpacingM.toDouble(),min(200.0,v*8))
         val horizon=when {
             hint -> 0L
             m==Motion.STATIONARY -> c.v7StationaryCheckSeconds*1000L
-            movement -> min(c.routeMaxSeconds*1000L,(1000.0*spacing/max(1.0,v)).toLong()).coerceAtLeast(5_000)
+            movement -> if(c.algorithmVersion>=8) V8Interval.routeDeadlineMs(v,c.routeSpacingM,c.routeMaxSeconds) else min(c.routeMaxSeconds*1000L,(1000.0*spacing/max(1.0,v)).toLong()).coerceAtLeast(5_000)
             else -> min(c.stopBoundarySeconds,c.routeMaxSeconds)*1000L
         }
-        val target=if(movement) min(c.v7MaxUncertaintyM,max(25,(spacing*0.75).toInt())) else max(c.v7MaxUncertaintyM,c.anchorRadiusM)
+        val target=if(c.algorithmVersion>=8 && (movement || hint)) c.highAccuracyM else if(movement) min(c.v7MaxUncertaintyM,max(25,(spacing*0.75).toInt())) else max(c.v7MaxUncertaintyM,c.anchorRadiusM)
         val growth=if(movement) v*age/1000.0 else if(hint) age/1000.0 else 0.0
         val uncertainty=p.point.accuracyM+growth
-        val stale=age>=horizon
+        val stale=age>=(if(c.algorithmVersion>=8 && movement) (horizon-3_000).coerceAtLeast(1_000) else horizon)
         val poor=p.point.accuracyM>target
         val uncertaintyExceeded=movement && uncertainty>target+spacing
         val needed=hint || stale || poor || uncertaintyExceeded
@@ -182,7 +183,7 @@ internal class V7Policy(private val started:Long, private val c:ExperimentConfig
             // Keep a bounded GPS burst while predicted next fix is imminent; otherwise stop once sufficient.
             val imminent=d.nextMs-now<=8_000 && evidence.motion(now) in setOf(Motion.MOVING,Motion.FAST)
             val satisfied=(!d.needed && (direct!=null || external || evidence.last?.receivedMs?.let { it>=since }==true))
-            val minRun=if(request==Request.GPS && imminent && !external) 10_000 else 3_000
+            val minRun=if(c.algorithmVersion>=8 && request==Request.GPS && !external && evidence.motion(now) in setOf(Motion.MOVING,Motion.FAST)) 20_000 else if(request==Request.GPS && imminent && !external) 10_000 else 3_000
             if(request !in available || elapsed>=limitMs || (satisfied && elapsed>=minRun && (!imminent || external || low))) {
                 val r=request;val h=history.getValue(r);val good=direct
                 if(r==Request.GPS) gpsUsage.addLast(now to min(limitMs,elapsed).coerceAtLeast(0))
@@ -232,14 +233,15 @@ internal class V7Policy(private val started:Long, private val c:ExperimentConfig
             val cost=when(r){Request.GPS->if(charging&&!low) 2.0 else 4.0;Request.FUSED->1.4;else->1.0}
             val latency=(h.latencyMs?:if(r==Request.GPS)8_000L else 2_000L)/1000.0
             val budgetPenalty=if(r==Request.GPS && overBudget) 0.12 else 1.0
-            return probability*fit*budgetPenalty/(cost*(1+latency/20))
+            val qualityWeight=if(c.algorithmVersion>=8 && d.accuracyM<=c.highAccuracyM && r==Request.GPS) 4.0 else 1.0
+            return probability*fit*budgetPenalty*qualityWeight/(cost*(1+latency/20))
         }
         // Try unfailed sources first; if all alternatives fail, budget is soft for important demand.
         val r=(eligible.filter { it !in failed }.ifEmpty { eligible }).maxByOrNull(::score) ?: return request
         request=r;since=now;direct=null;passiveBefore=passive;targetAccuracy=d.accuracyM
-        limitMs=(if(r==Request.GPS)c.gpsProbeSeconds else c.networkProbeSeconds)*1000L
+        limitMs=(if(r==Request.GPS && c.algorithmVersion>=8 && d.accuracyM<=c.highAccuracyM && !low && !overBudget) max(c.gpsProbeSeconds,60) else if(r==Request.GPS)c.gpsProbeSeconds else c.networkProbeSeconds)*1000L
         history.getValue(r).attempts++
-        reason="v7_"+d.reason+"_"+r.name.lowercase()
+        reason="v"+c.algorithmVersion+"_"+d.reason+"_"+r.name.lowercase()
         return request
     }
 }
@@ -259,7 +261,7 @@ internal class V7Admission(private val c:ExperimentConfig) {
         if(a.point.coordinateSystem!=q.coordinateSystem || dt>c.gapSeconds*1000L) return keep("gap")
         val moving=motion==Motion.MOVING || motion==Motion.FAST
         val distance=TraceGeometry.distance(a.point,q)
-        val spacing=max(c.routeSpacingM.toDouble(),min(200.0,(q.speedMps?:0.0)*8))
+        val spacing=if(c.algorithmVersion>=8)c.routeSpacingM.toDouble() else max(c.routeSpacingM.toDouble(),min(200.0,(q.speedMps?:0.0)*8))
         val credibleDistance=distance>=max(spacing,(a.point.accuracyM+q.accuracyM).toDouble())
         if(q.accuracyM<a.point.accuracyM*0.55 && dt>=1_000) return keep("quality_gain")
         val turn=previous?.let { b ->
@@ -274,6 +276,7 @@ internal class V7Admission(private val c:ExperimentConfig) {
         if(dt>=2_000 && (turn || courseTurn)) return keep("turn")
         if(credibleDistance && dt>=2_000) return keep("distance")
         val deadline=if(motion==Motion.STATIONARY)c.v7StationaryCheckSeconds else if(moving)c.routeMaxSeconds else c.stopBoundarySeconds
+        if(c.algorithmVersion>=8 && moving && q.accuracyM>c.highAccuracyM && a.point.accuracyM<=c.highAccuracyM && dt<deadline*1000L) return false
         if(dt>=deadline*1000L) return keep("time")
         return false
     }

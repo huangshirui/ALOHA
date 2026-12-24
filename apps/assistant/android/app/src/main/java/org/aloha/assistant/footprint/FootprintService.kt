@@ -29,10 +29,13 @@ class FootprintService : Service() {
     private lateinit var worker: HandlerThread
     private lateinit var handler: Handler
     private lateinit var store: FootprintStore
+    private lateinit var capture:CaptureV1
     private lateinit var config: ExperimentConfig
     private lateinit var policy: SamplingPolicy
     private lateinit var position: PositionSource
     private lateinit var motion: MotionSource
+    private var contextSource:AndroidContextSource?=null
+    private var lastContextHint=Long.MIN_VALUE/2
     private lateinit var stepSource:AndroidStepSource
     private lateinit var stepEvidence:StepEpisodeEvidence
     private var stepCount=0L
@@ -102,7 +105,7 @@ class FootprintService : Service() {
         override fun run() {
             if (!collecting) return
             evaluate()
-            if (collecting) handler.postDelayed(this, 5_000)
+            if (collecting) handler.postDelayed(this, if(::config.isInitialized && config.algorithmVersion>=8 && ::policy.isInitialized && policy.motion in setOf(SamplingPolicy.Motion.MOVING,SamplingPolicy.Motion.FAST)) 2_000 else 5_000)
         }
     }
 
@@ -112,6 +115,7 @@ class FootprintService : Service() {
         worker = HandlerThread("footprint-writer").apply { start() }
         handler = Handler(worker.looper)
         store = FootprintStore(this)
+        capture=CaptureV1(store)
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -160,6 +164,20 @@ class FootprintService : Service() {
                             if(config.algorithmVersion>=2) traceMotion.hint()
                             evaluate()
                         }
+                    }
+                    if(config.algorithmVersion>=8 && config.mode==ExperimentConfig.Mode.ADAPTIVE) {
+                        contextSource=AndroidContextSource(this,handler) { event ->
+                            if(collecting) {
+                                val now=SystemClock.elapsedRealtime()
+                                diagnostic("context_event") { put("signal",event) }
+                                if(now-lastContextHint>=15_000) {
+                                    lastContextHint=now
+                                    policy.motionSignal(now)
+                                    evaluate()
+                                }
+                            }
+                        }
+                        diagnostic("context_availability") { put("registered",runCatching { contextSource!!.start() }.isSuccess) }
                     }
                     if (config.mode != ExperimentConfig.Mode.CONTINUOUS_GPS) position.startPassive()
                     if (config.useMotionSensor && config.mode == ExperimentConfig.Mode.ADAPTIVE) motion.arm()
@@ -358,6 +376,7 @@ class FootprintService : Service() {
     private fun receive(point: Observation, passive: Boolean) {
         if (!collecting) return
         val now = SystemClock.elapsedRealtime()
+        capture.received(point)
         if(passive) passiveReceived++
         val age = SystemClock.elapsedRealtimeNanos() - point.elapsedNanos
         val v5=config.algorithmVersion>=5
@@ -449,7 +468,7 @@ class FootprintService : Service() {
             recent.add(key)
             if(v5) { recentIds[key]=id;receiptKinds[key]=mutableSetOf(passive) }
             if (recent.size > 512) { val first=recent.first();recent.remove(first);recentIds.remove(first);receiptKinds.remove(first) }
-            store.append(id, raw.toString())
+            capture.persistPosition(id, raw.toString())
             accepted++
             if(passive) passiveStored++
             maxGapMs = maxOf(maxGapMs, now - (lastAccepted ?: started))
@@ -536,7 +555,7 @@ class FootprintService : Service() {
             put("sessionId",sessionId);put("epochMs",System.currentTimeMillis())
             put("elapsedMs",SystemClock.elapsedRealtime());fields()
         }
-        store.appendDiagnostic(id,row.toString())
+        capture.persistEvent(id,row.toString())
         diagnosticCount++
     }
 
@@ -625,7 +644,7 @@ class FootprintService : Service() {
             "Probes: $probes / motion signals: $motionSignals / wake checks: $wakeChecks\n" +
             "Precise: $confirmedPrecise / coarse: $confirmedCoarse / uncertain: $uncertain / selected: $selected" +
             (if(config.algorithmVersion>=6) "\nPassive received: $passiveReceived / stored: $passiveStored / limited: $passiveRateLimited / step GPS suppressed: $stepGpsSuppressed" else "")
-        if(config.algorithmVersion>=7) diagnostics += "\nV7 skipped redundant observations: $v7NotStored"
+        if(config.algorithmVersion>=7) diagnostics += "\nV${config.algorithmVersion} skipped redundant observations: $v7NotStored"
         if (final || now - lastCheckpoint >= 30_000 || lastCheckpoint == 0L) {
             if(config.algorithmVersion>=6 && (final || lastPassiveSummary!=passiveReceived)) {
                 diagnostic("passive_limit_summary") {
@@ -714,6 +733,7 @@ class FootprintService : Service() {
         handler.removeCallbacks(ticker)
         handler.post {
             wakeIntent?.let { runCatching { getSystemService(AlarmManager::class.java)?.cancel(it); it.cancel() } }
+            runCatching { contextSource?.close() }
             if (::position.isInitialized) runCatching { position.close() }
             if (::motion.isInitialized) runCatching { motion.close() }
             if (::stepSource.isInitialized) runCatching { stepSource.close() }
@@ -729,7 +749,7 @@ class FootprintService : Service() {
                     active=SamplingPolicy.Request.PASSIVE
                     if(config.algorithmVersion>=2 && ::analysis.isInitialized) {
                         v7PendingEnd?.let { (p,json) ->
-                            store.append(p.id,json);accepted++;v7NotStored=(v7NotStored-1).coerceAtLeast(0)
+                            capture.persistPosition(p.id,json);accepted++;v7NotStored=(v7NotStored-1).coerceAtLeast(0)
                             if(!p.directActive) { passiveStored++;passiveRateLimited=(passiveRateLimited-1).coerceAtLeast(0) }
                             maxGapMs=maxOf(maxGapMs,p.receivedMs-(lastAccepted?:started));lastAccepted=p.receivedMs
                             if(p.point.accuracyM<=25) within25++
