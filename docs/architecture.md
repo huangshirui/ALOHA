@@ -262,3 +262,31 @@ ALOHA-managed capability registry/adapters. Do not use this package as a generic
 3. When LifeSpace-dependent Assistant work is ready, finish Assistant integration and separately cut Assistant production from root/Gateway static hosting to its independent `/assistant/` PWA Worker.
 4. Activate Health production routing only when Health has a release-ready UI, final icon assets and an explicitly designed trusted data/API boundary.
 5. Add Finance or other surfaces only when their product scope is concrete; reuse the same independent-PWA pattern rather than copying Assistant internals.
+
+## Assistant Android host / Android 客户端
+
+Assistant has two client forms within the same product and application identity:
+the existing standalone PWA and an Android native host that bundles its shared
+Web application. Records, Assistant interaction and dynamic application UI
+belong to the shared Web code; background location and connected-device capture
+belong to the Android native layer. A native collector does not depend on the
+WebView lifecycle.
+
+Target local-data boundary: a common application-facing storage contract with
+browser-backed persistence in standalone PWA and native persistence in Android.
+Each installation has its own local store. Offline writes must be durable before
+sync; sync must use verified user authority, stable identifiers, idempotent
+retry and an explicit remote data contract. Device observations and human
+confirmations are raw information (L0); inferred results must not overwrite them.
+Do not cache authenticated HTML or bypass the existing Gateway trust boundary.
+
+Initial implementation under `apps/assistant/android` is a local-only development
+baseline: packaged Web shell, native location capture and encrypted local store.
+It does not yet implement authenticated network transport, shared record storage,
+cloud sync, boot recovery or maps. The Footprint validation build has an
+ALOHA-owned adaptive sampling policy with replaceable local positioning, motion
+and software boundary-evidence contracts. Native Android is the initial adapter;
+optional third-party adapters may replace or supplement these capabilities, not
+own the L0 observations or scheduling policy. A per-session runtime configuration and local diagnostics/export support device experiments. The second validation algorithm separates provisional scheduling evidence, delayed consistency assessments and derived sample selection from immutable L0 observations. Coarse evidence may inform movement but cannot prove a precise route or stop; gaps form separate segments. The encrypted diagnostics table is additive to the raw store. No third-party adapter or production service boundary is changed. Effectiveness, migration and energy impact require device validation. This is not a new
+deployable PWA surface and does not activate or modify any production route.
+See [Android development baseline](../apps/assistant/android/README.md).

@@ -25,6 +25,10 @@ All four surfaces share one cross-surface design language but may use completely
 
 See [`docs/pwa-deployment.md`](./docs/pwa-deployment.md) for the deployment boundary.
 
+## Assistant Android host (development)
+
+ALOHA Assistant also has a native Android host in `apps/assistant/android`, using the same Web source rather than a separate product or application identity. The first native module is Footprint (location capture). The initial local-only development baseline and its limits are documented in [Android development](./apps/assistant/android/README.md); no production route or Android release is activated.
+
 ## Open-source repository
 
 ALOHA is developed as an open-source project under **AGPL-3.0-or-later**. Public source and documentation must never contain private user data, real conversation/memory/health/financial/household content, credentials, production datasets, private infrastructure identifiers or live provider configuration. Examples and fixtures must remain synthetic.
