@@ -10,6 +10,7 @@ in the repository or workflow output.
 
 | File | Trigger | Production deployment boundary |
 | --- | --- | --- |
+| `assistant-android-debug.yml` | push to the existing V8 experiment branch or manual dispatch restricted to the V8/Perception experiment branches | No Worker deployment; synthetic debug APK only, optional separately scoped test signing |
 | `ci.yml` | PR and main push | No deployment or runtime credentials; typecheck/tests/build + full-history redacted secret scan |
 | `deploy.yml` | main push for Assistant-owned paths, or manual main dispatch | Assistant client + its transitional Gateway and Agent Control only |
 | `deploy-health.yml` | manual dispatch | Health-only named Preview **or** Health-only Production job |
@@ -64,6 +65,22 @@ boundary without deploying any other app.
    environment-scoped Cloudflare API tokens with the minimum Worker scope;
    a GitHub Environment declaration alone **does not guarantee** required
    reviewers are configured.
+
+## Android experimental APK / 验证版 APK
+
+The existing validation workflow is explicitly included in the release-isolation
+audit. It uses the same pinned checkout and Node setup as ordinary CI, the
+runner-provided JDK 17 and a checksum-verified Gradle 8.9 download. No deployment,
+Notion or LifeSpace credential is referenced. The optional persistent **test**
+signing secret is confined to the signing step; the temporary PKCS12 file is
+private and removed on shell exit. The signer verifies the result without
+printing certificate details. The only published artifact is
+`app-debug.apk`, via the individually pinned upload action for seven days;
+no logs, workspace directories, keys or runtime config are included. Its
+restricted branch condition preserves the existing narrow automatic trigger.
+This is a development validation artifact, not a production release or an
+assertion of GitHub environment protection. The regular PR/main Android CI
+remains credential-free and does not upload artifacts.
 
 ## Audit scope and limitations (2026-10-30)
 

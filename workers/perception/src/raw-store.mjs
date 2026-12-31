@@ -17,7 +17,7 @@ export function inlineParts(meta,bytes){
  return chunks(s);
 }
 export class NotionRawStore {
- constructor(env,fetcher=fetch,storage=null){this.storage=storage;this.token=env.NOTION_TOKEN;this.source=env.NOTION_DATA_SOURCE_ID;this.fetcher=fetcher;this.tail=Promise.resolve();this.next=0;}
+ constructor(env,fetcher=fetch,storage=null){this.storage=storage;this.token=env.NOTION_TOKEN;this.source=env.NOTION_DATA_SOURCE_ID;this.fetcher=(input,init)=>fetcher(input,init);this.tail=Promise.resolve();this.next=0;}
  async api(path,body,method='POST'){
   if(!this.token||!this.source)throw new StoreError(503,'not_configured');
   const run=async()=>{

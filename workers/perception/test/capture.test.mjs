@@ -86,3 +86,10 @@ test('unsupported MIME becomes reversible attachment parts below free file limit
  let seq=0;s.upload=async(b,name,mime,caption)=>{assert.equal(mime,'text/markdown');assert.ok(b.length<=3200000);const url='https://example.com/file/'+ ++seq;saved.set(url,b);return {type:'file',file:{type:'file',file:{url},caption:[{plain_text:caption}]}};};
  const blocks=await s.files(payload,bytes,0);s.children=async function*(){yield* blocks;};assert.equal(blocks.length,2);assert.deepEqual((await s.read({id:'example',meta:{payloads:[payload]}}))[0],bytes);
 });
+
+test('provider fetch is invoked unbound for Workers runtime compatibility',async()=>{
+ let calls=0;
+ const fetcher=async function(url,options){assert.equal(this,undefined);calls++;return Response.json({ok:true});};
+ const s=new NotionRawStore({NOTION_TOKEN:'synthetic-token',NOTION_DATA_SOURCE_ID:'synthetic-source'},fetcher);
+ assert.deepEqual(await s.api('users/me',null,'GET'),{ok:true});assert.equal(calls,1);
+});

@@ -6,7 +6,7 @@ import {resolveSettingsPreview,configureHealthPreview} from './resolve-health-pr
 const root = '.github/workflows/'
 const read = file => readFileSync(root + file, 'utf8')
 const expected = [
-  'ci.yml', 'deploy.yml', 'deploy-finance.yml', 'deploy-health.yml',
+  'assistant-android-debug.yml', 'ci.yml', 'deploy.yml', 'deploy-finance.yml', 'deploy-health.yml',
   'deploy-settings.yml', 'deploy-things.yml',
 ]
 assert.deepEqual(readdirSync(root).filter(file => /\.ya?ml$/.test(file)).sort(),
@@ -14,15 +14,18 @@ assert.deepEqual(readdirSync(root).filter(file => /\.ya?ml$/.test(file)).sort(),
 
 const checkout = 'd23441a48e516b6c34aea4fa41551a30e30af803'
 const node = '249970729cb0ef3589644e2896645e5dc5ba9c38'
+const apkUpload = 'ea165f8d65b6e75b540449e92b4886f43607fa02'
+const androidFile = 'assistant-android-debug.yml'
 for (const file of expected) {
   const c = read(file)
   assert.match(c, /permissions:\n  contents: read\n/, file + ': read-only contents required')
   assert.doesNotMatch(c, /pull_request_target:|workflow_run:|repository_dispatch:/,
     file + ': untrusted privileged trigger prohibited')
-  assert.doesNotMatch(c, /set -x\b|curl\s+(-v|--verbose)|\bprintenv\b|upload-artifact|--fail-with-body/,
+  assert.doesNotMatch(c, /set -x\b|curl\s+(-v|--verbose)|\bprintenv\b|--fail-with-body/,
     file + ': disallow verbose or log-bearing secret operations')
+  if (file !== androidFile) assert.doesNotMatch(c, /upload-artifact/, file + ': artifact upload prohibited')
   for (const match of c.matchAll(/uses:\s+([^\s#]+)/g)) {
-    assert.ok([ `actions/checkout@${checkout}`, `actions/setup-node@${node}` ].includes(match[1]),
+    assert.ok([ `actions/checkout@${checkout}`, `actions/setup-node@${node}`, ...(file === androidFile ? [`actions/upload-artifact@${apkUpload}`] : []) ].includes(match[1]),
       file + ': external Actions must use audited immutable commit SHAs')
   }
   assert.match(c, /actions\/checkout@[a-f0-9]{40}/, file + ': checkout action missing')
@@ -32,7 +35,7 @@ for (const file of expected) {
   const setupCount = [...c.matchAll(/uses:\s+actions\/setup-node@[a-f0-9]{40}/g)].length
   assert.equal(c.split('package-manager-cache: false').length - 1, setupCount,
     file + ': setup-node v6 must not cache without a checked-in lockfile')
-  if (file !== 'ci.yml') {
+  if (file !== 'ci.yml' && file !== androidFile) {
     assert.match(c, /WRANGLER_LOG: error/, file + ': quiet Wrangler logging required')
     assert.match(c, /WRANGLER_LOG_SANITIZE: 'true'/,
       file + ': Wrangler log sanitization must stay enabled')
@@ -40,6 +43,27 @@ for (const file of expected) {
     assert.match(c, /environment: (production|preview)/, file + ': environment missing')
   }
 }
+
+// The pre-existing V8 experimental APK workflow is explicitly audited, not exempted.
+const android = read(androidFile)
+assert.match(android, /on:\n  push:\n    branches: \[feat\/assistant-android-footprint\]\n  workflow_dispatch:\npermissions:/)
+assert.match(android, /if: github.ref == 'refs\/heads\/feat\/assistant-android-footprint' \|\| github.ref == 'refs\/heads\/feat\/perception-v1'/)
+assert.doesNotMatch(android, /wrangler|CLOUDFLARE|LIFESPACE|NOTION_TOKEN|pull_request:|--print-certs/)
+assert.deepEqual([...android.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(x=>x[1]), [
+  'ALOHA_ANDROID_TEST_KEYSTORE_B64', 'ALOHA_ANDROID_TEST_KEYSTORE_PASSWORD'
+])
+const signing = android.split('      - name: Sign validation APK')[1]?.split('      - uses: actions/upload-artifact')[0]
+assert.ok(signing)
+assert.equal(android.split('secrets.').length-1,signing.split('secrets.').length-1)
+assert.match(signing, /umask 077/)
+assert.match(signing, /mktemp -d "\$RUNNER_TEMP\/aloha-signing\.XXXXXX"/)
+assert.match(signing, /trap 'rm -rf "\$staging"' EXIT/)
+assert.match(signing, /--ks-pass env:TEST_KEYSTORE_PASSWORD --key-pass env:TEST_KEYSTORE_PASSWORD/)
+assert.match(signing, /"\$signer" verify "\$apk"/)
+assert.match(android, /d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  \$RUNNER_TEMP\/gradle-8\.9-bin\.zip" \| sha256sum --check/)
+assert.equal([...android.matchAll(/uses:\s+actions\/upload-artifact@/g)].length,1)
+assert.match(android, /name: ALOHA-Assistant-debug\n          path: apps\/assistant\/android\/app\/build\/outputs\/apk\/debug\/app-debug\.apk\n          if-no-files-found: error\n          retention-days: 7\s*$/)
+assert.equal([...android.matchAll(/^\s+path:/gm)].length,1)
 
 const ci = read('ci.yml')
 assert.match(ci, /pull_request:/)
@@ -149,4 +173,4 @@ assert.equal(configured.previews.vars.ALOHA_SETTINGS_PREVIEW_URL,settingsUrl)
 assert.equal(configured.vars,undefined)
 assert.deepEqual(configured.services,health.services)
 assert.throws(()=>configureHealthPreview({...health,previews:{...health.previews,services:health.services}},settingsUrl),/Unsafe/)
-console.log('ALOHA Actions: six independent workflows and isolated Preview HTTPS / Production binding verified')
+console.log('ALOHA Actions: seven audited workflows including isolated Android debug APK and Preview HTTPS / Production binding verified')
