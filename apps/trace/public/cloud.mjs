@@ -16,9 +16,9 @@ $('cloud-login').onclick=()=>location.reload();
 window.addEventListener('pagehide',clear);
 $('cloud-form').onsubmit=async e=>{
  e.preventDefault();const run=++generation;clearTrace();
- const source=$('cloud-source').value.trim(),from=Date.parse($('from').value),to=Date.parse($('to').value);
- if(!/^[A-Za-z0-9_-]{1,128}$/.test(source)||!Number.isFinite(from)||!Number.isFinite(to)||to<from){$('cloud-status').textContent='请填写 Source ID 和有效时间';return;}
- const params={source,from:iso(from),to:iso(to)};
+ const from=Date.parse($('from').value),to=Date.parse($('to').value);
+ if(!Number.isFinite(from)||!Number.isFinite(to)||to<from){$('cloud-status').textContent='请选择有效时间范围';return;}
+ const params={from:iso(from),to:iso(to)};
  $('cloud-status').textContent='正在读取已归档记录…';
  try{
   const data=await api('trace/reconstruct',params);

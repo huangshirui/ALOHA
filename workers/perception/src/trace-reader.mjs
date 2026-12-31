@@ -30,6 +30,11 @@ export async function readTrace(request,env,fetcher=fetch){
  if(request.method!=='GET'||!/^\/v1\/(trace\/reconstruct|raw|raw\/[A-Za-z0-9_-]{1,128})$/.test(u.pathname))return new Response(null,{status:404});
  if(!await verifyTraceOwner(request,env,fetcher))return unauthorized();
  if(typeof env.OWNER_TOKEN!=='string'||env.OWNER_TOKEN.length<32||env.OWNER_TOKEN===env.DEVICE_TOKEN||!env.CAPTURE)return unavailable();
+ // The single-device Trace experience resolves its source from trusted deployment config.
+ if(u.pathname==='/v1/raw'||u.pathname==='/v1/trace/reconstruct'){
+  if(typeof env.DEVICE_SOURCE!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(env.DEVICE_SOURCE))return unavailable();
+  u.searchParams.set('source',env.DEVICE_SOURCE);
+ }
  // Construct a fresh request: never forward client Authorization or identity headers.
  try{return await env.CAPTURE.get(env.CAPTURE.idFromName('owner-v1')).fetch(new Request('https://example.com'+u.pathname+u.search,{headers:{Authorization:'Bearer '+env.OWNER_TOKEN,Accept:'application/json'}}));}catch{return unavailable();}
 }

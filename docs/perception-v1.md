@@ -112,7 +112,11 @@ The protected /trace/ surface proxies only GET raw and reconstruct endpoints
 through the private named TraceReader Service Binding. The browser uses its existing
 Access session; the private entrypoint verifies the signed RS256 assertion, issuer,
 audience, expiry and configured owner email before using the internal Owner bearer.
-No credential is exposed to the browser. Public Perception authentication is unchanged.
+No credential is exposed to the browser. Trace list/reconstruction calls resolve
+the current single-device source from DEVICE_SOURCE at the private reader; the
+browser only provides time filters, and any client-provided source is replaced.
+Missing/invalid source configuration fails closed. Public Perception authentication
+and explicit source query contract remain unchanged.
 Configure TRACE_ACCESS_ISSUER, TRACE_ACCESS_AUDIENCE and TRACE_ACCESS_OWNER privately
 on Perception; missing or invalid identity fails closed. No raw responses are
 cached; tiles remain opt-in. Raw comparison is bounded to 40 batches / 16 MiB
