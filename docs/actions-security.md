@@ -10,7 +10,7 @@ in the repository or workflow output.
 
 | File | Trigger | Production deployment boundary |
 | --- | --- | --- |
-| `assistant-android-debug.yml` | push to the existing V8 experiment branch or manual dispatch restricted to the V8/Perception experiment branches | No Worker deployment; synthetic debug APK only, optional separately scoped test signing |
+| `assistant-android-debug.yml` | push or manual dispatch restricted to the V8/Perception experiment branches | No Worker deployment; synthetic debug APK only, optional separately scoped test signing |
 | `ci.yml` | PR and main push | No deployment or runtime credentials; typecheck/tests/build + full-history redacted secret scan |
 | `deploy.yml` | main push for Assistant-owned paths, or manual main dispatch | Assistant client + its transitional Gateway and Agent Control only |
 | `deploy-health.yml` | manual dispatch | Health-only named Preview **or** Health-only Production job |

@@ -9,8 +9,8 @@ android {
         applicationId = "org.aloha.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0-dev"
+        versionCode = 10
+        versionName = "0.10.0-dev"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -35,4 +35,5 @@ tasks.named("preBuild").configure { dependsOn(syncAssistantWeb) }
 dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

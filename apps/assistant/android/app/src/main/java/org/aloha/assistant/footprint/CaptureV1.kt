@@ -23,6 +23,13 @@ internal class CaptureV1(private val store:FootprintStore) {
         store.acknowledge(scope,batch.map { it.id }.toSet(),ack)
         return ack.size
     }
+    // Production Perception path freezes the batch before I/O and commits ACK atomically.
+    // The original uploadBatch is retained only as a local experiment; do not schedule it.
+    fun uploadPending(scope:String,transport:PerceptionTransport):TraceBatch? {
+        val batch=store.syncBatch(scope)?:return null
+        store.finishBatch(scope,batch,transport.send(batch))
+        return batch
+    }
     fun interface Transport {
         fun send(batch:List<FootprintStore.Pending>):Set<String>
     }

@@ -15,16 +15,18 @@ import java.io.Writer
 
 /** App-private, encrypted L0 observations. No cache eviction or cloud writes. */
 internal class FootprintStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "footprint.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE fixes (id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, payload BLOB NOT NULL)")
         createDiagnostics(db)
         createDelivery(db)
+        createSync(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..2 && newVersion==3) { "No destructive migration" }
+        check(oldVersion in 1..3 && newVersion==4) { "No destructive migration" }
         if(oldVersion==1) createDiagnostics(db)
-        createDelivery(db)
+        if(oldVersion<3) createDelivery(db)
+        createSync(db)
     }
 
     private fun createDelivery(db:SQLiteDatabase) {
@@ -55,6 +57,80 @@ internal class FootprintStore(context: Context) :
         db.beginTransaction()
         try {
             ack.forEach { id -> db.insertWithOnConflict("delivery",null,ContentValues().apply { put("scope",scope);put("id",id) },SQLiteDatabase.CONFLICT_IGNORE) }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    // Separate delivery ledger; no existing observation is rewritten or deleted.
+    private fun createSync(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE sync_scope (scope TEXT PRIMARY KEY, fixes_after INTEGER NOT NULL, diagnostics_after INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE sync_batch (scope TEXT PRIMARY KEY, capture TEXT NOT NULL, ids TEXT NOT NULL)")
+    }
+    private fun maxRow(db: SQLiteDatabase, table: String): Long =
+        db.rawQuery("SELECT COALESCE(MAX(rowid),0) FROM $table",null).use { check(it.moveToFirst());it.getLong(0) }
+    fun activateScope(scope:String) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict("sync_scope",null,ContentValues().apply {
+                put("scope",scope);put("fixes_after",maxRow(db,"fixes"));put("diagnostics_after",maxRow(db,"diagnostics"))
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+    private fun cutoff(scope:String,table:String):Long=readableDatabase.rawQuery(
+        "SELECT ${if(table=="fixes") "fixes_after" else "diagnostics_after"} FROM sync_scope WHERE scope=?",arrayOf(scope)
+    ).use { check(it.moveToFirst());it.getLong(0) }
+    private fun readPending(rows:android.database.Cursor):Pending {
+        val id=rows.getString(0)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,rows.getBlob(1)))
+        cipher.updateAAD(id.toByteArray(Charsets.UTF_8))
+        return Pending(id,String(cipher.doFinal(rows.getBlob(2)),Charsets.UTF_8))
+    }
+    fun syncPendingCount(scope:String):Long=listOf("fixes","diagnostics").sumOf { table ->
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM $table r WHERE r.rowid>? AND NOT EXISTS (SELECT 1 FROM delivery d WHERE d.scope=? AND d.id=r.id)",arrayOf(cutoff(scope,table).toString(),scope)).use { check(it.moveToFirst());it.getLong(0) }
+    }
+    fun syncBatch(scope:String):TraceBatch? {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val existing=db.rawQuery("SELECT capture,ids FROM sync_batch WHERE scope=?",arrayOf(scope)).use { c ->
+                if(c.moveToFirst()) c.getString(0) to org.json.JSONArray(c.getString(1)) else null
+            }
+            val result=if(existing!=null) {
+                val rows=(0 until existing.second.length()).map { i ->
+                    val id=existing.second.getString(i)
+                    listOf("fixes","diagnostics").firstNotNullOfOrNull { table ->
+                        db.rawQuery("SELECT id,nonce,payload FROM $table WHERE id=? AND rowid>?",arrayOf(id,cutoff(scope,table).toString())).use { if(it.moveToFirst())readPending(it) else null }
+                    } ?: error("Pending batch record missing")
+                }
+                TraceBatch.build(existing.first,rows)
+            } else {
+                val candidates=listOf("fixes","diagnostics").flatMap { table ->
+                    db.rawQuery("SELECT r.id,r.nonce,r.payload FROM $table r WHERE r.rowid>? AND NOT EXISTS (SELECT 1 FROM delivery d WHERE d.scope=? AND d.id=r.id) ORDER BY r.rowid LIMIT 100",arrayOf(cutoff(scope,table).toString(),scope)).use { c ->
+                        buildList { while(c.moveToNext())add(readPending(c)) }
+                    }
+                }
+                TraceBatch.select(candidates)?.also { batch ->
+                    db.insertOrThrow("sync_batch",null,ContentValues().apply {
+                        put("scope",scope);put("capture",batch.captureId);put("ids",org.json.JSONArray(batch.ids).toString())
+                    })
+                }
+            }
+            db.setTransactionSuccessful()
+            return result
+        } finally { db.endTransaction() }
+    }
+    fun finishBatch(scope:String,batch:TraceBatch,ack:Set<String>) {
+        require(ack==batch.ids.toSet())
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val current=db.rawQuery("SELECT capture FROM sync_batch WHERE scope=?",arrayOf(scope)).use { if(it.moveToFirst())it.getString(0) else null }
+            check(current==batch.captureId)
+            ack.forEach { id -> db.insertWithOnConflict("delivery",null,ContentValues().apply { put("scope",scope);put("id",id) },SQLiteDatabase.CONFLICT_IGNORE) }
+            db.delete("sync_batch","scope=? AND capture=?",arrayOf(scope,batch.captureId))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

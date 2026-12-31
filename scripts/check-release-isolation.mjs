@@ -46,7 +46,7 @@ for (const file of expected) {
 
 // The pre-existing V8 experimental APK workflow is explicitly audited, not exempted.
 const android = read(androidFile)
-assert.match(android, /on:\n  push:\n    branches: \[feat\/assistant-android-footprint\]\n  workflow_dispatch:\npermissions:/)
+assert.match(android, /on:\n  push:\n    branches: \[feat\/assistant-android-footprint, feat\/perception-v1\]\n  workflow_dispatch:\npermissions:/)
 assert.match(android, /if: github.ref == 'refs\/heads\/feat\/assistant-android-footprint' \|\| github.ref == 'refs\/heads\/feat\/perception-v1'/)
 assert.doesNotMatch(android, /wrangler|CLOUDFLARE|LIFESPACE|NOTION_TOKEN|pull_request:|--print-certs/)
 assert.deepEqual([...android.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(x=>x[1]), [

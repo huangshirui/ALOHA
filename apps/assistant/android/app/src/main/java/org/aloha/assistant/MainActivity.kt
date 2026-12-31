@@ -27,12 +27,14 @@ import androidx.webkit.WebViewAssetLoader
 import org.aloha.assistant.footprint.FootprintService
 import org.aloha.assistant.footprint.FootprintStore
 import org.aloha.assistant.footprint.L1Export
+import org.aloha.assistant.footprint.PerceptionSync
 import java.io.ByteArrayInputStream
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var footprint: ScrollView
     private lateinit var status: TextView
+    private lateinit var syncStatus: TextView
     private var showingFootprint = false
     private var exporting = false
     private var askedOptionalActivityPermission = false
@@ -56,7 +58,7 @@ class MainActivity : Activity() {
             setOnClickListener { showFootprint(true) }
         })
         root.addView(nav)
-        root.addView(TextView(this).apply { text = "开发版 / Local-only · AI 网络功能暂未接入" })
+        root.addView(TextView(this).apply { text = "开发版 / Assistant AI 网络功能暂未接入" })
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this)).build()
         web = WebView(this).apply {
@@ -82,7 +84,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
             addView(TextView(this@MainActivity).apply {
-                text = "足迹 / Footprint\n本地采集实验版：仅在明确开启后记录。位置加密保存在本机，不上传。"
+                text = "足迹 / Footprint\n本地采集实验版：仅在明确开启后记录。位置加密保存在本机；云同步需明确启用。"
             })
             status = TextView(this@MainActivity)
             addView(status)
@@ -117,14 +119,29 @@ class MainActivity : Activity() {
                 text = "导出 L1 V1（JSON 数据）"
                 setOnClickListener { exportL1(false) }
             })
+            syncStatus=TextView(this@MainActivity)
+            addView(syncStatus)
+            addView(Button(this@MainActivity).apply {
+                text="云同步设置 / Perception"
+                setOnClickListener { configureSync() }
+            })
+            addView(Button(this@MainActivity).apply {
+                text="立即同步 / Sync now"
+                setOnClickListener { runCatching{PerceptionSync.now(this@MainActivity)};refreshSync() }
+            })
+            addView(Button(this@MainActivity).apply {
+                text="暂停云同步 / Pause sync"
+                setOnClickListener { runCatching{PerceptionSync.pause(this@MainActivity)};refreshSync() }
+            })
             addView(Button(this@MainActivity).apply {
                 text = "刷新状态 / Refresh"
-                setOnClickListener { refresh() }
+                setOnClickListener { refresh();refreshSync() }
             })
         }
         footprint = ScrollView(this).apply { addView(panel) }
         root.addView(footprint, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        runCatching { PerceptionSync.schedule(this) }
         web.loadUrl("https://appassets.androidplatform.net/index.html")
         showFootprint(state?.getBoolean("footprint") ?: false)
     }
@@ -137,7 +154,7 @@ class MainActivity : Activity() {
         showingFootprint = show
         web.visibility = if (show) View.GONE else View.VISIBLE
         footprint.visibility = if (show) View.VISIBLE else View.GONE
-        if (show) refresh()
+        if (show) {refresh();refreshSync()}
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -147,9 +164,35 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::status.isInitialized && showingFootprint) refresh()
+        if (::status.isInitialized && showingFootprint) {refresh();refreshSync()}
     }
 
+    private fun refreshSync() {
+        if(!::syncStatus.isInitialized)return
+        Thread {
+            val text=runCatching{PerceptionSync.status(applicationContext)}.getOrDefault("云同步状态不可用")
+            runOnUiThread{if(!isDestroyed)syncStatus.text=text}
+        }.start()
+    }
+    private fun configureSync() {
+        val panel=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;setPadding(24,8,24,8)}
+        val endpoint=EditText(this).apply{hint="HTTPS API 根地址";setText(PerceptionSync.endpoint(this@MainActivity));inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI}
+        val source=EditText(this).apply{hint="Source ID";setText(PerceptionSync.source(this@MainActivity));inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS}
+        val token=EditText(this).apply{hint="Device token（不显示）";inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD}
+        panel.addView(TextView(this).apply{text="仅将首次启用后新增的原始观测发送到你指定的 HTTPS 服务；本机历史数据不迁移。暂停会保留队列，已发出的请求可能完成。"})
+        panel.addView(endpoint);panel.addView(source);panel.addView(token)
+        val dialog=AlertDialog.Builder(this).setTitle("Perception 云同步").setView(panel)
+            .setNegativeButton("取消",null).setPositiveButton("保存并启用",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val e=endpoint.text.toString();val src=source.text.toString();val t=token.text.toString()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false
+            Thread {
+                val ok=runCatching{PerceptionSync.configure(applicationContext,e,src,t)}.isSuccess
+                runOnUiThread{if(!isDestroyed){if(ok){token.text.clear();dialog.dismiss();refreshSync()}else{token.error="配置无效或保存失败";dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=true}}}
+            }.start()
+        }}
+        dialog.show()
+    }
     private fun configure() {
         if (FootprintService.busy || exporting) {
             toast("请先停止记录并等待完成 / Stop and wait first")

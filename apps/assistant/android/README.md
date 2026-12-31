@@ -402,3 +402,14 @@ unchanged. The local derivation is for validation, not a server/cloud contract.
 Synthetic unit tests cover passive supply, global backoff, admission, stop,
 movement, turn preservation, and gap boundaries. Real-device efficacy and
 battery use remain unverified until tested.
+
+### Perception V1 sync (0.10.0-dev candidate)
+This native-only network path is opt-in; Assistant WebView still blocks all
+network requests. Configure the HTTPS root, assigned source ID and device
+bearer using Footprint → 云同步设置. Never enter the owner's token on the
+device. First activation does not upload earlier observations. SQLite v4 adds
+only delivery state; existing encrypted observations and local L1 export are
+unchanged. The pending batch survives process restart with the same capture
+ID and is ACKed only after durable Accepted. Periodic sync is best-effort,
+not an exact alarm; pause or force-stop may delay work. Check latest accepted
+and archive status independently. Do not uninstall to fix signing issues.

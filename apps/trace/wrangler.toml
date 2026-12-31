@@ -1,0 +1,13 @@
+name = "aloha-app-trace"
+main = ".generated/worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "mkdir -p .generated && node src/build-cloud.mjs > .generated/worker.mjs"
+
+[[services]]
+binding = "PERCEPTION"
+service = "aloha-perception"
+# Production route and Access policy verified separately; no auto activation.

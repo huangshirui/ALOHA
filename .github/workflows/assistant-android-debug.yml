@@ -1,7 +1,7 @@
 name: Assistant Android debug
 on:
   push:
-    branches: [feat/assistant-android-footprint]
+    branches: [feat/assistant-android-footprint, feat/perception-v1]
   workflow_dispatch:
 permissions:
   contents: read

@@ -83,3 +83,34 @@ automatic expiry). CAPTURE points to the SQLite-backed CaptureLedger class.
 Missing bindings/credentials fail closed. No route is automatically activated.
 Automated tests are not real provider acceptance; validate permissions, append
 and recovery against isolated synthetic test data before Android integration.
+
+## Android Transport and Trace cloud surface / 客户端接入
+
+The validation Android host explicitly enables a destination (HTTPS root,
+source ID, device-only bearer). The token is encrypted with Android Keystore
+and excluded from backups; no Network access is granted to the Assistant
+WebView. Each newly configured destination stores a rowid high-water mark for
+existing raw tables, so historical records are not backfilled. Pause stops new
+requests (a request already in flight can complete); re-enable the same scope
+to resume. Scope is endpoint + source, independent of token rotation. The
+additive SQLite v4 tables preserve original ciphertext, IDs and existing
+delivery entries.
+
+A persisted batch manifest freezes capture ID and member IDs before network
+I/O. Each body contains unchanged JSON observations, one UTC day, at most 100
+observations and 2 MiB. Only matching capture ID, accepted=true and complete
+unique ACK set advances local delivery in the same transaction that removes
+the manifest. No raw data is deleted. The periodic persisted JobScheduler job
+requires network and is best effort (15 min target; OS/vendor throttling and
+force-stop may delay it); a one-shot manual job supports immediate scheduling.
+Jobs serialize, use bounded timeouts and retry; authentication and other
+permanent HTTP failures require correction. Last archive state is separate from
+Accepted. Long backlog may require multiple bounded jobs.
+
+Trace cloud is independently built by node apps/trace/src/build-cloud.mjs.
+The protected /trace/ surface proxies only GET raw and reconstruct endpoints
+through its private PERCEPTION service binding; explicit Owner bearer remains
+in browser memory only, and the upstream rechecks it. No raw responses are
+cached; tiles remain opt-in. Raw comparison is bounded to 40 batches / 16 MiB
+and selected time range, with no silent truncation. Device credentials can
+never read data. Set production route and access policy outside source control.
