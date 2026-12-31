@@ -55,7 +55,10 @@ is visible, do not blindly recreate. An operator must investigate unresolved
 provider outcomes. No guarantee of exactly-once across an ambiguous provider
 write; fail closed rather than duplicate. V1 serializes provider operations
 for the single owner and paces Notion API calls; actual provider concurrency
-and rate-limit behavior require live acceptance.
+and rate-limit behavior require live acceptance. HTTP redirects are always
+handled manually and rejected without forwarding credentials or following a
+signed URL redirect. Request-construction, timeout, transport, redirect and
+HTTP-status failures are classified without exposing headers, URLs or bodies.
 
 ## Reads and reconstruction
 

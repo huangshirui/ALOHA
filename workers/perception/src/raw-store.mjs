@@ -11,6 +11,22 @@ const bytes64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const base64=bytes=>{let s='';for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(s);};
 const fileTypes={'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/heic':'heic','image/tiff':'tiff','application/pdf':'pdf','audio/mpeg':'mp3','audio/wav':'wav','audio/ogg':'ogg','video/mp4':'mp4','text/markdown':'md'};
 const integrity=()=>new StoreError(503,'integrity_failure');
+// Older Workers compatibility dates reject redirect:'error' before I/O.
+// Manual mode is portable and never forwards credentials to a redirect target.
+const isRedirect=status=>[301,302,303,307,308].includes(status);
+async function fetchNoRedirect(fetcher,url,options={}){
+ let signal;
+ try{signal=AbortSignal.timeout(15000);new Request(url,{...options,redirect:'manual',signal});}
+ catch{throw new StoreError(503,'provider_request_invalid');}
+ let response;
+ try{response=await fetcher(url,{...options,redirect:'manual',signal});}
+ catch{throw new StoreError(503,signal.aborted?'provider_timeout':'provider_transport_failed',undefined,true);}
+ if(isRedirect(response.status)){
+  await response.body?.cancel().catch(()=>{});
+  throw new StoreError(503,'provider_redirect_rejected',undefined,true);
+ }
+ return response;
+}
 export function inlineParts(meta,bytes){
  if(!/^(text\/|application\/(json|xml)(;|$))/.test(meta.media_type)||bytes.length>24000)return null;
  let s;try{s=decoder.decode(bytes);}catch{return null;}
@@ -24,7 +40,7 @@ export class NotionRawStore {
    await new Promise(r=>setTimeout(r,Math.max(0,this.next-Date.now())));this.next=Date.now()+400;
    const headers={Authorization:'Bearer '+this.token,'Notion-Version':'2026-12-01'};
    const multipart=body instanceof FormData;if(!multipart)headers['Content-Type']='application/json';
-   let response;try{response=await this.fetcher('https://api.notion.com/v1/'+path,{method,headers,body:body==null?undefined:multipart?body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(15000)});}catch{throw new StoreError(503,'provider_unavailable',undefined,true);}
+   const response=await fetchNoRedirect(this.fetcher,'https://api.notion.com/v1/'+path,{method,headers,body:body==null?undefined:multipart?body:JSON.stringify(body)});
    if(!response.ok){const retry=response.headers.get('Retry-After');if(retry)this.next=Math.max(this.next,Date.now()+Math.min(600000,Number(retry)*1000||0));throw new StoreError(response.status===429?429:503,'provider_'+response.status,retry,response.status>=500||response.status===409);}
    try{return await response.json();}catch{throw new StoreError(503,'provider_response_invalid',undefined,true);}
   };
@@ -78,7 +94,7 @@ export class NotionRawStore {
   try{await this.api('blocks/'+page+'/children',{children:[root]},'PATCH');}
   catch(e){if(e instanceof StoreError&&!e.uncertain)await mark(null);throw e;}
  }
- async download(value,max){const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password)throw integrity();const r=await this.fetcher(url,{redirect:'error',signal:AbortSignal.timeout(15000)});if(!r.ok||!r.body)throw integrity();const reader=r.body.getReader(),parts=[];let n=0;try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>max){await reader.cancel();throw integrity();}parts.push(value);}}finally{reader.releaseLock();}const out=new Uint8Array(n);let off=0;for(const x of parts){out.set(x,off);off+=x.length;}return out;}
+ async download(value,max){const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password)throw integrity();const r=await fetchNoRedirect(this.fetcher,url);if(!r.ok||!r.body)throw integrity();const reader=r.body.getReader(),parts=[];let n=0;try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>max){await reader.cancel();throw integrity();}parts.push(value);}}finally{reader.releaseLock();}const out=new Uint8Array(n);let off=0;for(const x of parts){out.set(x,off);off+=x.length;}return out;}
  async read(record){
   const lists=record.meta.payloads.map(()=>[]);
   for await(const block of this.children(record.id)){

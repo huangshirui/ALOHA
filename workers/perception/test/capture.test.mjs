@@ -93,3 +93,22 @@ test('provider fetch is invoked unbound for Workers runtime compatibility',async
  const s=new NotionRawStore({NOTION_TOKEN:'synthetic-token',NOTION_DATA_SOURCE_ID:'synthetic-source'},fetcher);
  assert.deepEqual(await s.api('users/me',null,'GET'),{ok:true});assert.equal(calls,1);
 });
+
+test('portable manual redirects reject all redirect responses without forwarding secrets',async()=>{
+ const calls=[];
+ const s=new NotionRawStore({NOTION_TOKEN:'synthetic-token',NOTION_DATA_SOURCE_ID:'synthetic-source'},async(url,options)=>{
+  calls.push({url,options});
+  assert.equal(options.redirect,'manual');
+  return new Response(null,{status:302,headers:{Location:'https://example.com/redirect'}});
+ });
+ await assert.rejects(s.api('users/me',null,'GET'),{code:'provider_redirect_rejected',uncertain:true});
+ await assert.rejects(s.download('https://example.com/file',100),{code:'provider_redirect_rejected',uncertain:true});
+ assert.equal(calls.length,2);assert.equal(calls[1].options.headers,undefined);
+});
+test('request construction and transport failures have distinct safe errors',async()=>{
+ let calls=0;
+ const bad=new NotionRawStore({NOTION_TOKEN:'synthetic\ninvalid',NOTION_DATA_SOURCE_ID:'synthetic-source'},async()=>{calls++;});
+ await assert.rejects(bad.api('users/me',null,'GET'),{code:'provider_request_invalid',uncertain:false});assert.equal(calls,0);
+ const network=new NotionRawStore({NOTION_TOKEN:'synthetic-token',NOTION_DATA_SOURCE_ID:'synthetic-source'},async()=>{throw Error('sensitive details never propagated');});
+ await assert.rejects(network.api('users/me',null,'GET'),{code:'provider_transport_failed',message:'provider_transport_failed',uncertain:true});
+});
