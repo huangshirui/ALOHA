@@ -11,3 +11,6 @@ class_name = "CaptureLedger"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["CaptureLedger"]
+
+# Bind RAW_PENDING to an isolated private R2 bucket in deployment configuration.
+# No live bucket identifier belongs in this public repository.

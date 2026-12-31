@@ -293,9 +293,11 @@ See [Android development baseline](../apps/assistant/android/README.md).
 
 ## Perception V1 / 原始信息采集实验
 
-Perception owns ingestion, original-byte preservation and durable acknowledgement,
-not semantic interpretation. A separately deployed Worker uses a private Notion
-data source via the official API behind a RawStore adapter. This single-owner
+Perception owns Capture, Subscription and Raw Data Storage, not semantic
+interpretation. Raw Data Storage uses a versioned Metadata Envelope and an
+asynchronous Save Queue (SQLite-backed DO + Alarm + private temporary R2).
+The Notion RawStore adapter writes append-only blocks under Source × UTC Day
+pages, with distinct Accepted and verified Stored acknowledgements. This single-owner
 experiment does not change LifeSpace, publish L2 models or migrate existing
 records. The device credential is limited to its configured Trace source and
 write-only; the owner credential is separate. Storage IDs and secrets are

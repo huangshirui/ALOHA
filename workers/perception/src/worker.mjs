@@ -1,110 +1,52 @@
 import {NotionRawStore,StoreError,sha256} from './raw-store.mjs';
+import {idOk,parseCapture,traceRows,utf8,stable,encode64} from './contract.mjs';
+import {SaveQueue} from './queue.mjs';
 import {reconstruct} from '../../../apps/trace/src/reconstruct.mjs';
-const MAX=4*1024*1024;
 const json=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const fail=e=>json({error:e instanceof StoreError?e.code:'unavailable'},e instanceof StoreError?e.status:503,e.retryAfter?{'Retry-After':e.retryAfter}:{});
-const bad=(code='invalid_capture')=>new StoreError(400,code);
-const idOk=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
-const iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&v.includes('T');
 async function auth(request,env){
- const token=request.headers.get('Authorization')?.match(/^Bearer ([^\s]+)$/)?.[1];
- if(!token||token.length<32)return null;
- const digest=await sha256(new TextEncoder().encode(token));
+ if(env.OWNER_TOKEN&&env.OWNER_TOKEN===env.DEVICE_TOKEN)return null;
+ const token=request.headers.get('Authorization')?.match(/^Bearer ([^\s]+)$/)?.[1];if(!token||token.length<32)return null;
+ const digest=await sha256(utf8.encode(token));
  for(const [role,secret] of [['owner',env.OWNER_TOKEN],['device',env.DEVICE_TOKEN]]){
-   if(typeof secret!=='string'||secret.length<32)continue;
-   const wanted=await sha256(new TextEncoder().encode(secret));let diff=0;
-   for(let i=0;i<digest.length;i++)diff|=digest.charCodeAt(i)^wanted.charCodeAt(i);
-   if(!diff)return role;
- }
- return null;
-}
-async function readBounded(request){
- const reader=request.body?.getReader(); if(!reader)throw bad();
- let size=0,parts=[];
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX){await reader.cancel();throw new StoreError(413,'too_large');}parts.push(value);}}
- finally{reader.releaseLock();}
- const bytes=new Uint8Array(size);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}return bytes;
-}
-function traceRows(bytes){
- let rows;try{rows=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw bad('invalid_trace');}
- if(!Array.isArray(rows)||rows.length<1||rows.length>500)throw bad('invalid_trace');
- const seen=new Set();
- for(const r of rows){if(!r||!idOk(r.id)||seen.has(r.id)||!['fix','event','confirmation'].includes(r.kind)||!Number.isFinite(r.observedAtEpochMs??r.epochMs??r.timestamp))throw bad('invalid_trace');seen.add(r.id);}
- return rows;
-}
-export async function parseCapture(request){
- const id=request.headers.get('X-Capture-Id'),source=request.headers.get('X-Source'),kind=request.headers.get('X-Kind'),from=request.headers.get('X-Captured-From'),to=request.headers.get('X-Captured-To')??from,mediaType=request.headers.get('Content-Type')??'application/octet-stream';
- if(!idOk(id)||!idOk(source)||!idOk(kind)||!iso(from)||!iso(to)||Date.parse(to)<Date.parse(from)||mediaType.length>128)throw bad();
- const bytes=await readBounded(request);if(!bytes.length)throw bad();
- const hash=await sha256(bytes);
- const rows=kind==='trace'?traceRows(bytes):null;
- if(rows&&rows.some(r=>{const t=r.observedAtEpochMs??r.epochMs??r.timestamp;return t<Date.parse(from)||t>Date.parse(to);}))throw bad('invalid_trace_time');
- return {meta:{id,source,kind,from:new Date(from).toISOString(),to:new Date(to).toISOString(),mediaType,sha256:hash,bytes:bytes.length},bytes,ack:rows?.map(r=>r.id)??[]};
-}
-const equalMeta=(a,b)=>['id','source','kind','from','to','mediaType','sha256','bytes'].every(k=>a[k]===b[k]);
-export class RawCapture {
- constructor(storage,store){this.storage=storage;this.store=store;this.queue=Promise.resolve();}
- capture(data){const work=this.queue.then(()=>this.save(data));this.queue=work.catch(()=>{});return work;}
- async save({meta,bytes,ack}){
-   const key='capture:'+meta.id;
-   const state=await this.storage.get(key);
-   if(state&&!equalMeta(state.meta,meta))throw new StoreError(409,'immutable_conflict');
-   let existing=await this.store.lookup(meta.id);
-   if(existing&&!equalMeta(existing,meta))throw new StoreError(409,'immutable_conflict');
-   if(!existing){
-     // Persist uncertain create marker before sending. Never auto-create a second
-     // page after an ambiguous response, even if the provider query is stale.
-     if(state?.phase==='creating'||state?.phase==='complete')throw new StoreError(503,'reconciliation_required','30');
-     const uploadId=await this.store.upload(meta,bytes);
-     await this.storage.put(key,{meta,phase:'creating'});
-     existing=await this.store.create(meta,uploadId);
-   }
-   await this.store.read(existing);
-   await this.storage.put(key,{meta,phase:'complete'});
-   return {captureId:meta.id,sha256:meta.sha256,ack,durable:true};
- }
+  if(typeof secret!=='string'||secret.length<32)continue;const wanted=await sha256(utf8.encode(secret));let diff=0;for(let i=0;i<digest.length;i++)diff|=digest.charCodeAt(i)^wanted.charCodeAt(i);if(!diff)return {role,source:role==='device'?env.DEVICE_SOURCE:null};
+ }return null;
 }
 export class CaptureLedger{
- constructor(ctx,env){this.capture=new RawCapture(ctx.storage,new NotionRawStore(env));}
- async fetch(request){try{return json(await this.capture.capture(await parseCapture(request)));}catch(e){return fail(e);}}
+ constructor(ctx,env){this.env=env;this.store=new NotionRawStore(env,fetch,ctx.storage);this.queue=new SaveQueue(ctx.storage,env.RAW_PENDING,this.store);}
+ async alarm(){await this.queue.run();}
+ async fetch(request){
+  try{
+   // DO is private, but re-check the bearer at the trusted boundary.
+   const identity=await auth(request,this.env);if(!identity)return json({error:'unauthorized'},401);
+   const url=new URL(request.url),path=url.pathname,method=request.method;
+   if(path==='/v1/capture'&&method==='POST'){
+    const value=await this.queue.accept(await parseCapture(request,identity));
+    return json(value,value.stored?200:202);
+   }
+   const status=path.match(/^\/v1\/capture\/([A-Za-z0-9_-]{1,128})$/);
+   if(status&&method==='GET'){const j=await this.queue.get(status[1]);if(!j||identity.role==='device'&&j.meta.source_id!==identity.source)return json({error:'not_found'},404);return json(this.queue.receipt(j));}
+   if(identity.role!=='owner')return json({error:'forbidden'},403);
+   const resume=path.match(/^\/v1\/capture\/([A-Za-z0-9_-]{1,128})\/resume$/);
+   if(resume&&method==='POST')return json(await this.queue.resume(resume[1]));
+   const raw=path.match(/^\/v1\/raw\/([A-Za-z0-9_-]{1,128})$/);
+   if(raw&&method==='GET'){const j=await this.queue.get(raw[1]);if(!j||j.status!=='stored')return json({error:'not_found'},404);const data=await this.store.read({id:j.blockId,meta:j.meta});return json({envelope:j.meta,payloads:data.map(encode64)});}
+   if((path==='/v1/raw'||path==='/v1/trace/reconstruct')&&method==='GET'){
+    const source=url.searchParams.get('source'),cursor=url.searchParams.get('cursor'),from=url.searchParams.get('from'),to=url.searchParams.get('to');
+    if(!idOk(source)||cursor&&(!cursor.startsWith('job:')||!idOk(cursor.slice(4)))||[from,to].some(x=>x&&(!Number.isFinite(Date.parse(x))||new Date(x).toISOString()!==x))||from&&to&&from>to)throw new StoreError(400,'invalid_query');
+    if(path==='/v1/raw'){const r=await this.queue.list(source,cursor,from,to);return json({items:r.items.map(j=>j.meta),cursor:r.cursor});}
+    if(cursor)throw new StoreError(400,'invalid_query');
+    let next=null,batches=0,total=0;const rows=new Map();
+    do{const r=await this.queue.list(source,next,from,to);for(const j of r.items){if(j.meta.metadata?.kind!=='trace')continue;total+=j.meta.payloads[0].size;if(++batches>40||total>16*1024*1024)throw new StoreError(413,'reconstruction_limit');for(const row of traceRows((await this.store.read({id:j.blockId,meta:j.meta}))[0])){const t=new Date(row.observedAtEpochMs??row.epochMs??row.timestamp).toISOString();if(from&&t<from||to&&t>to)continue;const p=rows.get(row.id);if(p&&stable(p)!==stable(row))throw new StoreError(409,'immutable_observation_conflict');rows.set(row.id,row);}}next=r.cursor;}while(next);
+    const list=[...rows.values()].sort((a,b)=>a.id.localeCompare(b.id));return json({revision:await sha256(utf8.encode(stable(list))),...reconstruct(list)});
+   }
+   return json({error:'not_found'},404);
+  }catch(e){return fail(e);}
+ }
 }
 export default {async fetch(request,env){
- try{
-  const url=new URL(request.url),path=url.pathname;
-  if(path==='/healthz'&&request.method==='GET')return json({service:'perception',version:1});
-  const role=await auth(request,env);
-  if(!role)return json({error:'unauthorized'},401);
-  if(path==='/v1/capture'&&request.method==='POST'){
-    if(role==='device'&&(request.headers.get('X-Source')!==env.DEVICE_SOURCE||request.headers.get('X-Kind')!=='trace'))return json({error:'forbidden'},403);
-    return env.CAPTURE.get(env.CAPTURE.idFromName('owner-v1')).fetch(request);
-  }
-  if(role!=='owner')return json({error:'forbidden'},403);
-  const store=new NotionRawStore(env);
-  if(path==='/v1/raw'&&request.method==='GET'){
-    const source=url.searchParams.get('source');if(!idOk(source))throw bad('source_required');
-    const r=await store.query({property:'Source',rich_text:{equals:source}},url.searchParams.get('cursor'));
-    return json(r);
-  }
-  const match=path.match(/^\/v1\/raw\/([A-Za-z0-9_-]{1,128})$/);
-  if(match&&request.method==='GET'){
-    const meta=await store.lookup(match[1]);if(!meta)return json({error:'not_found'},404);
-    const bytes=await store.read(meta);return new Response(bytes,{headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-  }
-  if(path==='/v1/trace/reconstruct'&&request.method==='GET'){
-    const source=url.searchParams.get('source');if(!idOk(source))throw bad('source_required');
-    let cursor=null,records=new Map(),batches=0,totalBytes=0;
-    do{
-      const result=await store.query({and:[{property:'Source',rich_text:{equals:source}},{property:'Kind',rich_text:{equals:'trace'}}]},cursor);
-      for(const meta of result.items){
-        totalBytes+=meta.bytes;if(++batches>40||totalBytes>16*1024*1024)throw new StoreError(413,'reconstruction_limit');
-        for(const row of traceRows(await store.read(meta))){
-          const prev=records.get(row.id);if(prev&&JSON.stringify(prev)!==JSON.stringify(row))throw new StoreError(409,'immutable_observation_conflict');records.set(row.id,row);
-        }
-      }cursor=result.cursor;
-    }while(cursor);
-    const rows=[...records.values()].sort((a,b)=>a.id.localeCompare(b.id));
-    return json({revision:await sha256(new TextEncoder().encode(JSON.stringify(rows))),...reconstruct(rows)});
-  }
-  return json({error:'not_found'},404);
- }catch(e){return fail(e);}
+ const url=new URL(request.url);
+ if(url.pathname==='/healthz'&&request.method==='GET')return json({service:'perception',version:1});
+ if(!await auth(request,env))return json({error:'unauthorized'},401);
+ return env.CAPTURE.get(env.CAPTURE.idFromName('owner-v1')).fetch(request);
 }};
