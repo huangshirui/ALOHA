@@ -8,11 +8,11 @@ export default {async fetch(req,env){
  if(path.startsWith('/trace/api/')){
   const tail=path.slice('/trace/api/'.length);
   if(!/^(trace\/reconstruct|raw|raw\/[A-Za-z0-9_-]{1,128})$/.test(tail))return reply('Not found',404);
-  const auth=req.headers.get('Authorization');
-  if(!/^Bearer [!-~]{32,256}$/.test(auth??''))return reply('Unauthorized',401);
+  const assertion=req.headers.get('Cf-Access-Jwt-Assertion');
+  if(!assertion)return reply('Unauthorized',401);
   if(!env.PERCEPTION)return reply('Unavailable',503);
   try{
-   const result=await env.PERCEPTION.fetch(new Request('https://example.com/v1/'+tail+url.search,{headers:{Authorization:auth,Accept:'application/json'}}));
+   const result=await env.PERCEPTION.fetch(new Request('https://example.com/v1/'+tail+url.search,{headers:{'Cf-Access-Jwt-Assertion':assertion,Accept:'application/json'}}));
    if(result.status>=300&&result.status<400)return reply('Unavailable',503);
    return reply(result.body,result.status,'application/json');
   }catch{return reply('Unavailable',503);}

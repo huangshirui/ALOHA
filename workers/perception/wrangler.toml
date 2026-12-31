@@ -1,5 +1,5 @@
 name = "aloha-perception"
-main = "src/worker.mjs"
+main = "src/entry.mjs"
 compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
@@ -14,3 +14,5 @@ new_sqlite_classes = ["CaptureLedger"]
 
 # Bind RAW_PENDING to an isolated private R2 bucket in deployment configuration.
 # No live bucket identifier belongs in this public repository.
+
+# TRACE_ACCESS_ISSUER, TRACE_ACCESS_AUDIENCE, TRACE_ACCESS_OWNER are deployment-only variables.

@@ -10,4 +10,5 @@ command = "mkdir -p .generated && node src/build-cloud.mjs > .generated/worker.m
 [[services]]
 binding = "PERCEPTION"
 service = "aloha-perception"
+entrypoint = "TraceReader"
 # Production route and Access policy verified separately; no auto activation.

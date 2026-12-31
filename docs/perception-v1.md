@@ -109,8 +109,12 @@ Accepted. Long backlog may require multiple bounded jobs.
 
 Trace cloud is independently built by node apps/trace/src/build-cloud.mjs.
 The protected /trace/ surface proxies only GET raw and reconstruct endpoints
-through its private PERCEPTION service binding; explicit Owner bearer remains
-in browser memory only, and the upstream rechecks it. No raw responses are
+through the private named TraceReader Service Binding. The browser uses its existing
+Access session; the private entrypoint verifies the signed RS256 assertion, issuer,
+audience, expiry and configured owner email before using the internal Owner bearer.
+No credential is exposed to the browser. Public Perception authentication is unchanged.
+Configure TRACE_ACCESS_ISSUER, TRACE_ACCESS_AUDIENCE and TRACE_ACCESS_OWNER privately
+on Perception; missing or invalid identity fails closed. No raw responses are
 cached; tiles remain opt-in. Raw comparison is bounded to 40 batches / 16 MiB
 and selected time range, with no silent truncation. Device credentials can
 never read data. Set production route and access policy outside source control.

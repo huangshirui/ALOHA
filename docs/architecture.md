@@ -303,3 +303,13 @@ records. The device credential is limited to its configured Trace source and
 write-only; the owner credential is separate. Storage IDs and secrets are
 deployment-only. Trace L1 V2 is a derived, on-demand result, never an L0 mutation.
 See the Perception API contract for limits and failure semantics.
+
+## Perception Trace V1 read boundary / 足迹查询认证
+
+Trace is an independent PWA and does not require a second browser credential.
+Its BFF forwards only allowlisted GET reads and the signed Access assertion to
+Perception’s private named TraceReader entrypoint. Perception verifies issuer,
+audience, signature, lifetime and the configured single-owner identity before
+using its server-side Owner credential against the existing ledger. The public
+Capture API retains its distinct device and owner bearer authentication. Neither
+LifeSpace nor the L2 model nor the capture algorithm is affected.
