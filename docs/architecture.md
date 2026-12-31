@@ -290,3 +290,14 @@ optional third-party adapters may replace or supplement these capabilities, not
 own the L0 observations or scheduling policy. A per-session runtime configuration and local diagnostics/export support device experiments. The second validation algorithm separates provisional scheduling evidence, delayed consistency assessments and derived sample selection from immutable L0 observations. Coarse evidence may inform movement but cannot prove a precise route or stop; gaps form separate segments. The encrypted diagnostics table is additive to the raw store. No third-party adapter or production service boundary is changed. Effectiveness, migration and energy impact require device validation. This is not a new
 deployable PWA surface and does not activate or modify any production route.
 See [Android development baseline](../apps/assistant/android/README.md).
+
+## Perception V1 / 原始信息采集实验
+
+Perception owns ingestion, original-byte preservation and durable acknowledgement,
+not semantic interpretation. A separately deployed Worker uses a private Notion
+data source via the official API behind a RawStore adapter. This single-owner
+experiment does not change LifeSpace, publish L2 models or migrate existing
+records. The device credential is limited to its configured Trace source and
+write-only; the owner credential is separate. Storage IDs and secrets are
+deployment-only. Trace L1 V2 is a derived, on-demand result, never an L0 mutation.
+See the Perception API contract for limits and failure semantics.
