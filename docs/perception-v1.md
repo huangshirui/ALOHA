@@ -119,6 +119,10 @@ Missing/invalid source configuration fails closed. Public Perception authenticat
 and explicit source query contract remain unchanged.
 Configure TRACE_ACCESS_ISSUER, TRACE_ACCESS_AUDIENCE and TRACE_ACCESS_OWNER privately
 on Perception; missing or invalid identity fails closed. No raw responses are
-cached; tiles remain opt-in. Raw comparison is bounded to 40 batches / 16 MiB
-and selected time range, with no silent truncation. Device credentials can
+cached; tiles remain opt-in. Trace BFF uses bounded private input pages (16 batches each, up to 192 batches
+and 16 MiB per view) and runs the same L1 V2 algorithm once across the entire
+selected interval. No raw input paging endpoint is public; raw comparison is
+returned only when requested, or for an otherwise empty timeline. No L0 or L1
+query cache is persisted, and no silent truncation or partial trajectory is returned.
+The separate public owner reconstruction API retains its existing 40-batch limit. Device credentials can
 never read data. Set production route and access policy outside source control.

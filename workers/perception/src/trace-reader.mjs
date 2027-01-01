@@ -6,8 +6,8 @@ const parse=s=>JSON.parse(new TextDecoder().decode(decode(s)));
 let cachedKeys;
 async function keys(issuer,kid,fetcher){
  if(cachedKeys?.issuer===issuer&&cachedKeys.until>Date.now()&&cachedKeys.keys.some(k=>k.kid===kid))return cachedKeys.keys;
- const res=await fetcher(issuer+'/cdn-cgi/access/certs',{redirect:'error',signal:AbortSignal.timeout(5000)});
- if(!res.ok)throw Error('keys');
+ const res=await fetcher(issuer+'/cdn-cgi/access/certs',{redirect:'manual',signal:AbortSignal.timeout(5000)});
+ if(!res.ok||res.status>=300)throw Error('keys');
  const body=await res.json();if(!Array.isArray(body.keys))throw Error('keys');
  cachedKeys={issuer,keys:body.keys,until:Date.now()+300000};return body.keys;
 }
@@ -27,11 +27,11 @@ export async function verifyTraceOwner(request,env,fetcher=fetch){
 }
 export async function readTrace(request,env,fetcher=fetch){
  const u=new URL(request.url);
- if(request.method!=='GET'||!/^\/v1\/(trace\/reconstruct|raw|raw\/[A-Za-z0-9_-]{1,128})$/.test(u.pathname))return new Response(null,{status:404});
+ if(request.method!=='GET'||!/^\/v1\/(trace\/(?:reconstruct|inputs)|raw|raw\/[A-Za-z0-9_-]{1,128})$/.test(u.pathname))return new Response(null,{status:404});
  if(!await verifyTraceOwner(request,env,fetcher))return unauthorized();
  if(typeof env.OWNER_TOKEN!=='string'||env.OWNER_TOKEN.length<32||env.OWNER_TOKEN===env.DEVICE_TOKEN||!env.CAPTURE)return unavailable();
  // The single-device Trace experience resolves its source from trusted deployment config.
- if(u.pathname==='/v1/raw'||u.pathname==='/v1/trace/reconstruct'){
+ if(u.pathname==='/v1/raw'||u.pathname==='/v1/trace/reconstruct'||u.pathname==='/v1/trace/inputs'){
   if(typeof env.DEVICE_SOURCE!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(env.DEVICE_SOURCE))return unavailable();
   u.searchParams.set('source',env.DEVICE_SOURCE);
  }

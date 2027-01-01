@@ -3,7 +3,6 @@ import { show, setRaw, clearTrace } from './app.mjs';
 const $=id=>document.getElementById(id);
 let generation=0;
 const iso=t=>new Date(t).toISOString();
-const time=r=>r.observedAtEpochMs??r.epochMs??r.timestamp;
 async function api(path,params){
  const url=new URL('./api/'+path,location.href);if(params)url.search=new URLSearchParams(params);
  const response=await fetch(url,{headers:{'X-Requested-With':'XMLHttpRequest'},cache:'no-store',redirect:'error'});
@@ -19,29 +18,13 @@ $('cloud-form').onsubmit=async e=>{
  const from=Date.parse($('from').value),to=Date.parse($('to').value);
  if(!Number.isFinite(from)||!Number.isFinite(to)||to<from){$('cloud-status').textContent='请选择有效时间范围';return;}
  const params={from:iso(from),to:iso(to)};
- $('cloud-status').textContent='正在读取已归档记录…';
+ $('cloud-status').textContent='正在分批读取已归档记录，数据较多时可能需要一分钟以上…';
  try{
-  const data=await api('trace/reconstruct',params);
+  const data=await api('trace/reconstruct',{...params,...($('raw-overlay').checked?{include_raw:'1'}:{})});
   if(run!==generation)return;
-  show(data);$('cloud-status').textContent='L1 V2 已重建；仅含已归档观测。';
-  if(!$('raw-overlay').checked)return;
-  const rows=new Map();let cursor=null,batches=0,bytes=0;
-  do{
-   const page=await api('raw',{...params,...(cursor?{cursor}:{})});
-   if(run!==generation)return;
-   for(const m of page.items){
-    if(m.metadata?.kind!=='trace')continue;
-    bytes+=m.payloads[0].size;if(++batches>40||bytes>16*1024*1024)throw Error('原始数据对照超过限制，请缩小时间范围');
-    const raw=await api('raw/'+encodeURIComponent(m.capture_id),null);
-    if(run!==generation)return;
-    const b=Uint8Array.from(atob(raw.payloads[0]),c=>c.charCodeAt(0));
-    for(const r of JSON.parse(new TextDecoder().decode(b)))if(r.kind==='fix'&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude)&&Math.abs(r.latitude)<=90&&Math.abs(r.longitude)<=180&&time(r)>=from&&time(r)<=to)rows.set(r.id,r);
-   }
-   cursor=page.cursor;
-  }while(cursor);
-  if(run!==generation)return;
-  setRaw([...rows.values()]);$('cloud-status').textContent='L1 V2 已重建 · 原始位置 '+rows.size+' 个 · '+batches+' 个已归档批次';
+  show(data);if(data.raw?.length)setRaw(data.raw);
+  const c=data.counts; $('cloud-status').textContent=data.batches===0?'该时间段没有已归档的数据。请扩大时间范围或检查手机同步。':`已归档 ${data.batches} 批 · 原始观测 ${c.input} 条 · 有效位置 ${c.accepted} 个`+(c.accepted===0?' · 暂无可用于轨迹的位置':!data.timeline.length?' · 位置点不足以组成停留或移动，已显示原始点。':' · L1 V2 已重建');
  }catch(e){if(run===generation)$('cloud-status').textContent='读取失败：'+e.message;}
 };
 const now=new Date(),local=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
-$('to').value=local(now);$('from').value=local(new Date(now.getTime()-3600000));
+$('to').value=local(now);$('from').value=local(new Date(now.getFullYear(),now.getMonth(),now.getDate()));

@@ -313,3 +313,8 @@ audience, signature, lifetime and the configured single-owner identity before
 using its server-side Owner credential against the existing ledger. The public
 Capture API retains its distinct device and owner bearer authentication. Neither
 LifeSpace nor the L2 model nor the capture algorithm is affected.
+
+Trace BFF paginates internal verified L0 inputs, then reconstructs once across the
+complete bounded interval using the same L1 V2 algorithm. No additional lasting
+raw or derived store is introduced; the browser receives only the final result
+and optional raw-point overlay.

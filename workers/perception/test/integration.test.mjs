@@ -64,6 +64,8 @@ test('synthetic complete Worker flow: device ACK, attachment, same day, immutabl
    const raw=await (await call('/v1/raw/'+e.capture_id)).json();assert.deepEqual(raw.payloads,e.payloads.map(x=>x.data));
   }
   assert.equal(p.pages.length,1);assert.equal(p.children.get(p.pages[0].id).length,2);assert.equal(rt.objects.size,0);
+  assert.equal((await call('/v1/trace/inputs?source='+source)).status,404);
+  const internal=await ledger.fetch(new Request('https://example.com/v1/trace/inputs?source='+source,{headers:{Authorization:'Bearer '+owner}}));assert.equal(internal.status,200);const input=await internal.json();assert.deepEqual(input.rows,[trace]);assert.equal(input.batches,1);
   const recon=await call('/v1/trace/reconstruct?source='+source);assert.equal(recon.status,200);assert.equal(typeof (await recon.json()).revision,'string');
  }finally{globalThis.fetch=original;}
 });

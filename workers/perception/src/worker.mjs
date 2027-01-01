@@ -31,10 +31,18 @@ export class CaptureLedger{
    if(resume&&method==='POST')return json(await this.queue.resume(resume[1]));
    const raw=path.match(/^\/v1\/raw\/([A-Za-z0-9_-]{1,128})$/);
    if(raw&&method==='GET'){const j=await this.queue.get(raw[1]);if(!j||j.status!=='stored')return json({error:'not_found'},404);const data=await this.store.read({id:j.blockId,meta:j.meta});return json({envelope:j.meta,payloads:data.map(encode64)});}
-   if((path==='/v1/raw'||path==='/v1/trace/reconstruct')&&method==='GET'){
+   if((path==='/v1/raw'||path==='/v1/trace/reconstruct'||path==='/v1/trace/inputs')&&method==='GET'){
     const source=url.searchParams.get('source'),cursor=url.searchParams.get('cursor'),from=url.searchParams.get('from'),to=url.searchParams.get('to');
     if(!idOk(source)||cursor&&(!cursor.startsWith('job:')||!idOk(cursor.slice(4)))||[from,to].some(x=>x&&(!Number.isFinite(Date.parse(x))||new Date(x).toISOString()!==x))||from&&to&&from>to)throw new StoreError(400,'invalid_query');
     if(path==='/v1/raw'){const r=await this.queue.list(source,cursor,from,to);return json({items:r.items.map(j=>j.meta),cursor:r.cursor});}
+    // Private BFF input pages keep each invocation below external subrequest limits.
+    if(path==='/v1/trace/inputs'){
+     const page=await this.queue.list(source,cursor,from,to,16),rows=[];let bytes=0,batches=0;
+     for(const j of page.items){if(j.meta.metadata?.kind!=='trace')continue;bytes+=j.meta.payloads[0].size;batches++;if(bytes>16*1024*1024)throw new StoreError(413,'reconstruction_limit');
+      for(const row of traceRows((await this.store.read({id:j.blockId,meta:j.meta}))[0])){const t=new Date(row.observedAtEpochMs??row.epochMs??row.timestamp).toISOString();if(from&&t<from||to&&t>to)continue;rows.push(row);}
+     }
+     return json({rows,bytes,batches,cursor:page.cursor});
+    }
     if(cursor)throw new StoreError(400,'invalid_query');
     let next=null,batches=0,total=0;const rows=new Map();
     do{const r=await this.queue.list(source,next,from,to);for(const j of r.items){if(j.meta.metadata?.kind!=='trace')continue;total+=j.meta.payloads[0].size;if(++batches>40||total>16*1024*1024)throw new StoreError(413,'reconstruction_limit');for(const row of traceRows((await this.store.read({id:j.blockId,meta:j.meta}))[0])){const t=new Date(row.observedAtEpochMs??row.epochMs??row.timestamp).toISOString();if(from&&t<from||to&&t>to)continue;const p=rows.get(row.id);if(p&&stable(p)!==stable(row))throw new StoreError(409,'immutable_observation_conflict');rows.set(row.id,row);}}next=r.cursor;}while(next);
@@ -48,5 +56,6 @@ export default {async fetch(request,env){
  const url=new URL(request.url);
  if(url.pathname==='/healthz'&&request.method==='GET')return json({service:'perception',version:1});
  if(!await auth(request,env))return json({error:'unauthorized'},401);
+ if(url.pathname==='/v1/trace/inputs')return json({error:'not_found'},404);
  return env.CAPTURE.get(env.CAPTURE.idFromName('owner-v1')).fetch(request);
 }};
