@@ -28,6 +28,7 @@ import org.aloha.assistant.footprint.FootprintService
 import org.aloha.assistant.footprint.FootprintStore
 import org.aloha.assistant.footprint.L1Export
 import org.aloha.assistant.footprint.PerceptionSync
+import org.aloha.assistant.footprint.SyncDiagnostics
 import java.io.ByteArrayInputStream
 
 class MainActivity : Activity() {
@@ -341,6 +342,7 @@ class MainActivity : Activity() {
                         else -> {
                             SessionReports.export(this, writer)
                             ProcessExitReports.export(this, writer)
+                            SyncDiagnostics.export(this, writer)
                             if (requestCode == 81) FootprintStore(this).use { it.exportJsonLines(writer) }
                         }
                     }

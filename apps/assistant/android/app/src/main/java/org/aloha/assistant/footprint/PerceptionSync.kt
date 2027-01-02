@@ -79,31 +79,43 @@ internal object PerceptionSync {
         return "云同步：${if(enabled(c))"已开启" else "已暂停"} · 待上传 $count\n最近 Accepted: $accepted\n最近归档：${p.getString("archive_"+dest.scope,"未知")} · ${p.getString("result_"+dest.scope,"等待网络")}"
     }
     private fun record(c:Context,d:PerceptionDestination,code:String) {prefs(c).edit().putString("result_"+d.scope,code).apply()}
-    fun run(c:Context,stopped:AtomicBoolean):Boolean {
-        val d=try{load(c)}catch(_:Exception){return false}?:return false
+    fun run(c:Context,stopped:AtomicBoolean,diagnostics:SyncDiagnostics.Attempt):Boolean {
+        diagnostics.event("job_start")
+        val d=try{load(c)}catch(e:Exception){diagnostics.event("credential_error",error=e);return false}?:return false
         if(!enabled(c))return false
-        val transport=PerceptionTransport(d)
+        val transport=PerceptionTransport(d) { stage,bytes,http -> diagnostics.event(stage,bytes=bytes,http=http) }
         try {
             FootprintStore(c).use {store ->
                 // Bound work per invocation; persistent batch IDs survive network loss and process death.
-                val capture=CaptureV1(store)
                 var sent=0
                 while(sent<8&&!stopped.get()&&enabled(c)&&load(c)?.scope==d.scope) {
-                    val batch=capture.uploadPending(d.scope,transport)?:break
+                    diagnostics.event("db_batch_start")
+                    val batch=store.syncBatch(d.scope)
+                    if(batch==null){diagnostics.event("db_batch_empty");break}
+                    diagnostics.event("db_batch_ready",records=batch.ids.size,bytes=batch.bytes.size)
+                    val ack=transport.send(batch)
+                    diagnostics.event("ack_commit_start",records=ack.size)
+                    store.finishBatch(d.scope,batch,ack)
+                    diagnostics.event("ack_commit_done",records=ack.size)
                     check(prefs(c).edit().putLong("last_"+d.scope,System.currentTimeMillis())
                         .putString("capture_"+d.scope,batch.captureId).putString("archive_"+d.scope,"accepted").commit())
                     sent++
                 }
                 val p=prefs(c);val id=p.getString("capture_"+d.scope,null)
                 if(id!=null&&!stopped.get()&&enabled(c)&&load(c)?.scope==d.scope) {
+                    diagnostics.event("archive_status_start")
                     val archive=transport.status(id)
+                    diagnostics.event("archive_status_done")
                     p.edit().putString("archive_"+d.scope,archive).apply()
                 }
                 record(c,d,"连接正常")
-                return store.syncPendingCount(d.scope)>0
+                diagnostics.event("pending_count_start")
+                val pending=store.syncPendingCount(d.scope)>0
+                diagnostics.event("pending_count_done")
+                return pending
             }
-        }catch(e:SyncFailure){record(c,d,e.code);return e.retry}
-        catch(_:Exception){record(c,d,"network_or_local_error");return true}
+        }catch(e:SyncFailure){diagnostics.event("sync_protocol_error",error=e);record(c,d,e.code);return e.retry}
+        catch(e:Exception){diagnostics.event("sync_exception",error=e);record(c,d,"network_or_local_error");return true}
     }
 }
 class PerceptionSyncJob:JobService() {
@@ -112,7 +124,13 @@ class PerceptionSyncJob:JobService() {
         val stopped=AtomicBoolean(false)
         tasks[params.jobId]=stopped
         Thread {
-            val retry=if(running.compareAndSet(false,true))try{PerceptionSync.run(applicationContext,stopped)}finally{running.set(false)}else true
+            val diagnostic=SyncDiagnostics.Attempt(applicationContext,params.jobId)
+            val retry=if(running.compareAndSet(false,true)) {
+                try{PerceptionSync.run(applicationContext,stopped,diagnostic)}
+                catch(e:Exception){diagnostic.event("job_exception",error=e);true}
+                catch(e:Error){runCatching{diagnostic.event("fatal_error",error=e)};throw e}
+                finally{running.set(false);runCatching{diagnostic.event(if(stopped.get())"job_stopped" else "job_end")}}
+            } else {diagnostic.event("job_overlap_skipped");true}
             android.os.Handler(mainLooper).post {
                 if(tasks[params.jobId]===stopped&&!stopped.get()){
                     tasks.remove(params.jobId)

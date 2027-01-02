@@ -51,7 +51,7 @@ internal object ProcessExitReports {
                     put("recordedAtEpochMs",System.currentTimeMillis());put("exitEpochMs",exit.timestamp)
                     put("pid",exit.pid);put("processName",exit.processName)
                     put("reason",exit.reason);put("reasonName",reasonName(exit.reason));put("status",exit.status)
-                    put("importance",exit.importance);put("description",exit.description?.take(512) ?: JSONObject.NULL)
+                    put("importance",exit.importance);put("pssKiB",exit.pss);put("rssKiB",exit.rss);put("description",exit.description?.take(512) ?: JSONObject.NULL)
                     candidate?.let {
                         put("candidateSessionId",it.getString("sessionId"));put("association","pid_and_time_candidate")
                     }

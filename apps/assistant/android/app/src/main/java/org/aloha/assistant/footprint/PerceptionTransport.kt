@@ -66,9 +66,13 @@ internal class PerceptionDestination(val endpoint:String,val source:String,val t
     }
 }
 internal class SyncFailure(val code:String,val retry:Boolean=true):Exception(code)
-internal class PerceptionTransport(private val destination:PerceptionDestination) {
+internal class PerceptionTransport(private val destination:PerceptionDestination,
+    private val observe:(String,Int?,Int?)->Unit={_,_,_->}) {
     fun send(batch:TraceBatch):Set<String> {
-        val (status,reply)=request("POST","/v1/capture",batch.envelope(destination.source))
+        observe("envelope_start",batch.bytes.size,null)
+        val body=batch.envelope(destination.source)
+        observe("envelope_ready",body.size,null)
+        val (status,reply)=request("POST","/v1/capture",body)
         if(status !in listOf(200,202))throw failure(status)
         return validateAck(batch,reply)
     }
@@ -81,19 +85,22 @@ internal class PerceptionTransport(private val destination:PerceptionDestination
     }
     private fun failure(status:Int)=SyncFailure("http_$status",status==429||status>=500||status==408)
     private fun request(method:String,path:String,body:ByteArray?):Pair<Int,JSONObject> {
+        observe("http_start",body?.size,null)
         val c=URI(destination.endpoint+path).toURL().openConnection() as HttpURLConnection
         try {
             c.instanceFollowRedirects=false;c.useCaches=false;c.connectTimeout=10000;c.readTimeout=20000;c.requestMethod=method
             c.setRequestProperty("Authorization","Bearer "+destination.token)
             c.setRequestProperty("Accept","application/json")
-            if(body!=null){c.doOutput=true;c.setRequestProperty("Content-Type","application/vnd.aloha.capture+json");c.setFixedLengthStreamingMode(body.size);c.outputStream.use{it.write(body)}}
+            if(body!=null){c.doOutput=true;c.setRequestProperty("Content-Type","application/vnd.aloha.capture+json");c.setFixedLengthStreamingMode(body.size);c.outputStream.use{it.write(body)};observe("http_body_written",body.size,null)}
             val status=c.responseCode
+            observe("http_status",null,status)
             if(status !in 200..299)return status to JSONObject()
             val bytes=c.inputStream.use{ stream ->
                 val result=java.io.ByteArrayOutputStream();val buffer=ByteArray(4096)
                 while(true){val n=stream.read(buffer);if(n<0)break;if(result.size()+n>128*1024)throw SyncFailure("receipt_too_large");result.write(buffer,0,n)}
                 result.toByteArray()
             }
+            observe("http_receipt_read",bytes.size,status)
             return status to JSONObject(String(bytes,Charsets.UTF_8))
         } finally {c.disconnect()}
     }
